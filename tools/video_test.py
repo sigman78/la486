@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Talk to rtl/test/video_test.sv on the board: choose a mode, count the clocks, read what the monitor supports.
-usage: video_test.py [--mode N] [--edid] [--port /dev/ttyUSB0]      (take the board with fpga-lease first)"""
+usage: video_test.py [--mode N] [--edid] [--port /dev/ttyUSB0]"""
 import argparse, os, re, select, termios, time, tty
 
 p = argparse.ArgumentParser(description=__doc__)
@@ -47,10 +47,16 @@ if args.edid:
         for at in range(128, len(e), 128):
             x = e[at:at + 128]
             if x[0] == 2:
+                print("sound over HDMI:", "yes" if x[3] & 0x40 else "no")
                 i = 4
                 while i < x[2]:
                     if x[i] >> 5 == 2:
                         print("TV modes:", [v & 127 for v in x[i + 1:i + 1 + (x[i] & 31)]])
+                    if x[i] >> 5 == 1:
+                        for j in range(i + 1, i + 1 + (x[i] & 31), 3):
+                            if x[j] >> 3 & 15 == 1:
+                                rates = [r for n, r in enumerate((32, 44.1, 48, 88.2, 96, 176.4, 192)) if x[j + 1] >> n & 1]
+                                print(f"  uncompressed, {(x[j] & 7) + 1} channels, kHz {rates}, bits {[b for n, b in enumerate((16, 20, 24)) if x[j + 2] >> n & 1]}")
                     i += 1 + (x[i] & 31)
     else:
         print("no valid EDID")

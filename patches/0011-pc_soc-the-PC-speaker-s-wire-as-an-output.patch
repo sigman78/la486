@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Sun, 27 Dec 2026 02:59:01 -0800
+Subject: [PATCH] pc_soc: the PC speaker's wire as an output
+
+It went nowhere. A board mixes it with the sound card's samples.
+---
+ hw/rtl/top/pc_soc.v | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/hw/rtl/top/pc_soc.v b/hw/rtl/top/pc_soc.v
+index 4a05b49..4db61de 100644
+--- a/hw/rtl/top/pc_soc.v
++++ b/hw/rtl/top/pc_soc.v
+@@ -93,6 +93,7 @@ module pc_soc #(
+     // audio: sigma-delta bit streams (Sound Blaster), to an RC low-pass filter each
+     output              audio_l,
+     output              audio_r,
++    output              pc_speaker,             // the PC speaker's wire (timer 2, port 61h; clk domain): not in the mixes below
+     output      [15:0]  audio_pcm_l,            // the same mix as 16-bit samples (clk domain), for an I2S DAC
+     output      [15:0]  audio_pcm_r,
+     input               sb_test_tone,           // diagnostics (clk domain)
+@@ -1647,7 +1648,7 @@ pc_peripherals #(.CLK_HZ(CLK_HZ), .PIC(PP_PIC)) periph (
+     .sb_dma16_readdata     (sb_dma16_readdata),
+     .sb_dma16_writedata    (sb_dma16_writedata),
+     .irq_fpu         (fpu_irq13),
+-    .speaker         (),
++    .speaker         (pc_speaker),
+     .pic_dbg         (pic_dbg)
+ );
+ 

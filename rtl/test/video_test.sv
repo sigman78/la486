@@ -1,4 +1,7 @@
-// The picture alone, without the PC: which modes does the monitor take, and do the clocks run as they should?
+// Picture and sound alone, without the PC: which modes does the monitor take, and do the clocks run as they should?
+//
+// Switch 2 on: HDMI, off: DVI. Two tones go out over HDMI and on the headphone jack at once: a second of 440 Hz on the left,
+// a second of 880 Hz on the right, and so on.
 //
 // Serial port, 115200 baud. Once a second: the mode, 1/16 of the pixel clock and 1/32 of the shift clock as counted against
 // the board's 25 MHz (hex), whether the 28 MHz pair is chosen, the PLLs' locks, and the four switches. Commands:
@@ -9,6 +12,8 @@ module video_test (
     input  logic [3:0] sw,
     output logic [7:0] led,
     output logic [3:0] gpdi_dp,
+    output logic [3:0] audio_l,
+    output logic [3:0] audio_r,
     inout  wire        gpdi_sda,
     inout  wire        gpdi_scl,
     input  logic       ftdi_txd,
@@ -16,11 +21,11 @@ module video_test (
     output logic       wifi_gpio0
 );
     assign wifi_gpio0 = 1'b1;
-    logic clk_pix, clk_shift, clk_pix_25, clk_shift_25, mem_locked, pix_locked, restart, is_28;
+    logic clk_mem, clk_pix, clk_shift, clk_pix_25, clk_shift_25, mem_locked, pix_locked, restart, is_28;
     logic [2:0] mode = 3'd0;
 
     /* verilator lint_off PINCONNECTEMPTY */
-    pll_sys pll (.clk_25mhz, .clk_sys(), .clk_shift(clk_shift_25), .clk_pix(clk_pix_25), .clk_sdram(), .locked(mem_locked));
+    pll_sys pll (.clk_25mhz, .clk_sys(clk_mem), .clk_shift(clk_shift_25), .clk_pix(clk_pix_25), .clk_sdram(), .locked(mem_locked));
     /* verilator lint_on PINCONNECTEMPTY */
     video_clocks clocks (.clk_25mhz, .clk_pix_25, .clk_shift_25, .want_28(mode >= 3'd2), .clk_pix, .clk_shift, .restart, .is_28, .locked(pix_locked));
 
@@ -69,8 +74,28 @@ module video_test (
     end
 
     logic [3:0][1:0] ddr;
-    dvi_out encoder (.clk_pix, .rst_pix, .clk_shift, .rst_shift, .r, .g, .b, .de, .hsync, .vsync, .ddr);
+    logic [15:0] pcm_l, pcm_r;
+    hdmi_out encoder (.clk_pix, .rst_pix, .clk_shift, .rst_shift, .hdmi(sw[1]), .is_28, .r, .g, .b, .de, .hsync, .vsync,
+                      .clk_pcm(clk_mem), .pcm_l, .pcm_r, .ddr);
     gpdi_out video (.clk_shift, .ddr, .gpdi_dp);
+
+    // ---- the tones: triangles, a quarter of the range ---------------------------------------------------------------
+    logic rst_mem;
+    reset_sync mem_reset (.clk(clk_mem), .arst(!mem_locked), .rst(rst_mem));
+    logic [26:0] turn;                              // of 100 MHz: 1.34 s
+    logic        right;
+    logic [31:0] angle;
+    wire  [15:0] triangle = (angle[31] ? ~angle[30:15] : angle[30:15]) ^ 16'h8000;
+    wire  [15:0] tone     = {{2{triangle[15]}}, triangle[15:2]};
+    always_ff @(posedge clk_mem) begin
+        turn  <= turn == 27'd99_999_999 ? '0 : turn + 1'b1;
+        if (turn == 27'd99_999_999) right <= !right;
+        angle <= angle + (right ? 32'd37796 : 32'd18898);      // f * 2^32 / 100 MHz
+        pcm_l <= right ? '0 : tone;
+        pcm_r <= right ? tone : '0;
+        if (rst_mem) begin turn <= '0; right <= 1'b0; angle <= '0; end
+    end
+    audio_jack jack (.clk(clk_mem), .rst(rst_mem), .pcm_l, .pcm_r, .audio_l, .audio_r);
 
     // ---- the clocks, counted for a second ----------------------------------------------------------------------
     logic [3:0] pix_div = '0;

@@ -8,6 +8,7 @@
 //   +sd_bin=FILE  a card with that content in the SD slot; without it the slot is empty
 //   +want=TEXT    the serial port has to say that
 //   +reset_at=N   FIRE1 is pressed at N ms, for half a millisecond
+//   +port         sim/tests/hostport.S runs: send it three blocks at 3 Mbit/s when it says "go"
 //   +hz70         switch 1 is on: 70 Hz modes as a VGA sends them
 //   +every=N      a picture every N ms; one more at the end, and one when the format changes
 `timescale 1ns/1ps
@@ -17,7 +18,9 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
 
     logic [3:0]  sw  = 4'b0000;
     initial if ($test$plusargs("hz70")) sw[0] = 1'b1;
+    initial if ($test$plusargs("hdmi")) begin sw[1] = 1'b1; monitor.sound_to("sound.raw"); end
     logic [6:0]  btn = 7'b0000001;                         // PWR's pin has a pull-up
+    initial if ($test$plusargs("tone")) btn[4] = 1'b1;       // DOWN: 1 kHz
     logic [7:0]  led;
     logic [3:0]  gpdi_dp;
     logic        ftdi_txd = 1'b1, ftdi_rxd;
@@ -29,6 +32,7 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
     logic        sd_clk, usb_fpga_pu_dp, usb_fpga_pu_dn;
     wire         sd_cmd, usb_fpga_bd_dp, usb_fpga_bd_dn;
     wire  [3:0]  sd_d;
+    logic [3:0]  audio_l, audio_r;
 
     ulx3s_pc #(.SOFT_RST_BITS(SOFT_RST_BITS)) board (.*);
 
@@ -84,6 +88,7 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
 
     // ---- the computer on the serial port ----------------------------------------------------------
     localparam real BIT = 1.0e9 / 115_200.0;
+    real bit_now = BIT;
     int  console, heard = 0;
     string said = "", want = "";
     logic  found = 1'b0;
@@ -91,8 +96,8 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
     byte unsigned c;
     initial console = $fopen("console.txt", "wb");
     always @(negedge ftdi_rxd) begin
-        #(BIT * 1.5);
-        for (int i = 0; i < 8; i++) begin c[i] = ftdi_rxd; #(BIT); end
+        #(bit_now * 1.5);
+        for (int i = 0; i < 8; i++) begin c[i] = ftdi_rxd; #(bit_now); end
         if (!ftdi_rxd) $display("[serial] %0.3f ms: no stop bit", $realtime / 1.0e6);
         $fwrite(console, "%c", c); $fflush(console); heard++;
         said = {said, string'(c)}; if (said.len() > 400) said = said.substr(200, said.len() - 1);
@@ -113,6 +118,34 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
             ftdi_txd = 1'b1; #(BIT * 2);
         end
     end
+
+    // ---- the fast port
+    logic port_ok = 1'b1;
+    int   fill = 0, most = 0, port_heard;
+    real  port_t;
+    logic [31:0] port_crc;
+    always @(posedge board.clk) begin fill = int'(12'(board.pc.host.wp - board.pc.host.rp)); if (fill > most) most = fill; end
+    task port_send(input logic [7:0] b);
+        ftdi_txd = 1'b0; #(bit_now); for (int i = 0; i < 8; i++) begin ftdi_txd = b[i]; #(bit_now); end ftdi_txd = 1'b1; #(bit_now);
+    endtask
+    initial if ($test$plusargs("port")) begin
+        port_ok = 1'b0; want = "hostport: go\n"; wait (found); #0.5e6 bit_now = 1.0e9 / 3.0e6; port_ok = 1'b1;
+        for (int n = 0; n < 3; n++) begin
+            port_crc = '1; port_heard = heard; port_t = $realtime;
+            for (int i = 0; i < 8192; i++) begin
+                c2 = n == 0 ? 8'(i) : 8'($urandom); port_crc ^= 32'(c2);
+                for (int j = 0; j < 8; j++) port_crc = port_crc[0] ? port_crc >> 1 ^ 32'hEDB88320 : port_crc >> 1;
+                port_send(c2);
+            end
+            port_crc = ~port_crc; for (int i = 0; i < 4; i++) port_send(port_crc[8 * i +: 8]);
+            $display("[tb] port: block %0d sent in %0.2f ms, the FIFO had up to %0d of 2048 bytes", n, ($realtime - port_t) / 1.0e6, most); port_t = $realtime;
+            fork : reply wait (heard > port_heard); #50.0e6; join_any disable reply;
+            $display("[tb] port: the answer %s after %0.2f ms", heard > port_heard ? string'(c) : "is missing", ($realtime - port_t) / 1.0e6);
+            if (heard == port_heard || c != "k" || most > 1024) port_ok = 1'b0;
+        end
+        bit_now = BIT; found = 1'b0; said = ""; want = "hostport: PASS";
+    end
+    byte unsigned c2;
 
     // ---- the monitor --------------------------------------------------------------------------------
     logic watching = 1'b0;
@@ -146,6 +179,17 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
         #0.5e6 btn[1] = 1'b0;
     end
 
+    // ---- the sound: the largest sample on HDMI, and the jack's level through a low-pass of about 5 kHz
+    // Errors in the first two pictures after a change of the pixel clock are not held against it: the monitor starts anew as well.
+    int  excused = 0;
+    always @(monitor.ended) if (monitor.frames <= last_switch + 2) excused = monitor.sound_errors;
+    real jack = 0.0, jack_low = 99.0, jack_high = -99.0;
+    always @(posedge board.clk) begin
+        jack += (real'(audio_l) - jack) * 0.0008;
+        if (watching && jack < jack_low) jack_low = jack;
+        if (watching && jack > jack_high) jack_high = jack;
+    end
+
     // ---- the run --------------------------------------------------------------------------------------
     int ms = 1500, see_from = 0, every = 0;
     logic [7:0] led_was = 0;
@@ -167,7 +211,10 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
         $display("[tb] monitor: %0d pictures, %0d as sent, %0d not (%0d of them later than two pictures after a switch), %0d broken symbols, %0d odd lines, %0d unsteady clocks",
                  monitor.frames, n_same, n_differ, differ_after_first, monitor.bad_symbols, monitor.odd_lines, monitor.unsteady);
         $display("[tb] USB: %0d keyboard reports sent, %0d complaints of the keyboard. Wanted text: %s", keyboard.sent, keyboard.errors, want == "" ? "none" : found ? "found" : "MISSING");
-        if (errors == 0 && keyboard.errors == 0 && (want == "" || found) && n_same > 0 && differ_after_first == 0) $display("[tb] RESULT: PASS"); else $display("[tb] RESULT: FAIL");
+        $display("[tb] sound: %0d samples over HDMI, %0d errors and %0d right after a switch, N %0d, CTS %0d; the jack between %0.2f and %0.2f of 15", monitor.samples, monitor.sound_errors - excused, excused, monitor.n_value,
+                 monitor.cts_value, jack_low, jack_high);
+        if (monitor.sound_file != 0) $fflush(monitor.sound_file);
+        if (port_ok && monitor.sound_errors == excused && errors == 0 && keyboard.errors == 0 && (want == "" || found) && n_same > 0 && differ_after_first == 0) $display("[tb] RESULT: PASS"); else $display("[tb] RESULT: FAIL");
         $finish;
     end
 endmodule

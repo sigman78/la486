@@ -1,15 +1,17 @@
 // The PC on the ULX3S.
 //
-//   Picture    the HDMI connector, as DVI
+//   Picture    the HDMI connector
 //   Keyboard   a USB keyboard on US2, through an OTG adapter; and the serial port of the USB cable (US1), 115200 baud:
 //              every byte is a scan code (set 2)
 //   Disk       the SD card, 4 bits wide. The ESP32 sits on the same pins, so it is held in reset
 //   BIOS       in block RAM. The board's flash has no pins here, so the BIOS's habit of saving its settings there
 //              cannot reach it
-//   No sound yet
+//   Sound      Sound Blaster, OPL3 and speaker, mixed: over HDMI and on the headphone jack
 //
 // Switch 1 off: every mode at 60 Hz, for monitors that refuse a VGA's 70. On: as a VGA sends it, 70 Hz for text and most games.
-// Buttons: FIRE1 resets the PC, FIRE2 held down prints every I/O access on the serial port, UP prints the CPU's registers.
+// Switch 2 on: HDMI with sound. Off: DVI, for a monitor that shows nothing.
+// Buttons: FIRE1 resets the PC, FIRE2 held down prints every I/O access on the serial port, UP prints the CPU's registers,
+// DOWN held down gives a tone of 1 kHz.
 module ulx3s_pc #(
     parameter              ROM_INIT      = "rom.hex",
     parameter              CFG_INIT      = "cfg.hex",
@@ -42,6 +44,8 @@ module ulx3s_pc #(
     inout  wire         usb_fpga_bd_dn,
     output logic        usb_fpga_pu_dp,                // through 15 k: a host pulls both lines down
     output logic        usb_fpga_pu_dn,
+    output logic [3:0]  audio_l,                       // the headphone jack: 4-bit resistor ladders
+    output logic [3:0]  audio_r,
     output logic        wifi_en,
     output logic        wifi_gpio0
 );
@@ -86,12 +90,13 @@ module ulx3s_pc #(
 
     /* verilator lint_off PROCASSINIT */
     logic [SOFT_RST_BITS-1:0] soft_count = '0;
-    logic [1:0] fire1 = 2'b00, fire2 = 2'b00, up = 2'b00;
+    logic [1:0] fire1 = 2'b00, fire2 = 2'b00, up = 2'b00, down = 2'b00;
     /* verilator lint_on PROCASSINIT */
     always_ff @(posedge clk) begin
         fire1 <= {fire1[0], btn[1]};
         fire2 <= {fire2[0], btn[2]};
         up    <= {up[0], btn[3]};
+        down  <= {down[0], btn[4]};
         if (sys_reset_req)            soft_count <= '1;
         else if (soft_count != '0)    soft_count <= soft_count - 1'b1;
         hold <= rst_app || !memory_ready || fire1[1] || sys_reset_req || soft_count != '0;
@@ -111,6 +116,8 @@ module ulx3s_pc #(
     logic [7:0]   red, green, blue, exit_code;
 
     /* verilator lint_off PINCONNECTEMPTY */
+    logic [15:0] card_l, card_r, pcm_l, pcm_r;          // the sound card alone, and with the speaker
+    logic        speaker;
     pc_soc #(
         .ROM_INIT(ROM_INIT), .CFG_INIT(CFG_INIT), .BOOT_FLASH(0), .CLKS_PER_BIT((PC_HZ + 57_600) / 115_200),
         .CLK_HZ(PC_HZ), .HB_CYCLES(PC_HZ), .USB_CLK_MS(48_000), .RAM_MB(30), .VRAM_KB(1792), .L2_IDX_BITS(12)
@@ -126,7 +133,7 @@ module ulx3s_pc #(
         .clk_svga(clk_pix), .rst_svga_n(!rst_pix), .svga_clock_select(),          // (the lean PC has no SVGA modes)
         .usb_clk(clk_usb), .usb_rst_n(!rst_usb), .usb_dp(usb_fpga_bd_dp), .usb_dm(usb_fpga_bd_dn), .usb_dev_type(), .usb2_dp(), .usb2_dm(), .usb2_dev_type(),
         .eth_tx_clk(clk), .eth_tx_en(), .eth_txd(), .eth_rx_clk(clk), .eth_rx_dv(1'b0), .eth_rx_er(1'b0), .eth_rxd(4'd0),
-        .audio_l(), .audio_r(), .audio_pcm_l(), .audio_pcm_r(), .sb_test_tone(1'b0), .sb_led_active(), .sb_led_signal(),
+        .audio_l(), .audio_r(), .audio_pcm_l(card_l), .audio_pcm_r(card_r), .pc_speaker(speaker), .sb_test_tone(down[1]), .sb_led_active(), .sb_led_signal(),
         .disk_rd(), .disk_wr(), .text_mode, .sd_clk, .sd_cmd, .sd_dat(sd_d),
         .ui_clk(clk), .ui_rst(rst_app),
         .app_addr, .app_cmd, .app_en, .app_rdy, .app_wdf_data, .app_wdf_mask, .app_wdf_wren, .app_wdf_end(), .app_wdf_rdy,
@@ -150,11 +157,15 @@ module ulx3s_pc #(
 
     // ---- picture -------------------------------------------------------------------------------
     logic [3:0][1:0] ddr;
-    dvi_out encoder (
-        .clk_pix, .rst_pix(rst_tmds_pix), .clk_shift, .rst_shift(rst_tmds_shift),
-        .r(red), .g(green), .b(blue), .de, .hsync, .vsync, .ddr
+    hdmi_out encoder (
+        .clk_pix, .rst_pix(rst_tmds_pix), .clk_shift, .rst_shift(rst_tmds_shift), .hdmi(sw[1]), .is_28,
+        .r(red), .g(green), .b(blue), .de, .hsync, .vsync, .clk_pcm(clk), .pcm_l, .pcm_r, .ddr
     );
     gpdi_out video (.clk_shift, .ddr, .gpdi_dp);
+
+    // ---- sound -----------------------------------------------------------------------------------
+    speaker_mix with_speaker (.clk, .rst(rst_app), .speaker, .in_l(card_l), .in_r(card_r), .out_l(pcm_l), .out_r(pcm_r));
+    audio_jack jack (.clk, .rst(rst_app), .pcm_l, .pcm_r, .audio_l, .audio_r);
 
     // ---- lights: from D0 up ----------------------------------------------------------------------
     // heartbeat of the PC's clock, memory ready, the CPU is at work, text mode, 28 MHz pixels, a byte from the computer,
@@ -171,5 +182,5 @@ module ulx3s_pc #(
         heard        <= !rx[1] ? '1 : heard != '0 ? heard - 1'b1 : heard;
     end
     assign led = {no_clock, hold, heard != '0, is_28, text_mode, busy != '0, memory_ready, beat[24]};
-    wire unused = &{1'b0, sw[3:1], btn[0], btn[6:4], done, exit_code, clock_select[1]};
+    wire unused = &{1'b0, sw[3:2], btn[0], btn[6:5], done, exit_code, clock_select[1]};
 endmodule
