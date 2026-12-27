@@ -7,7 +7,7 @@
     tools/console.py --log FILE        write down everything the PC prints
     tools/console.py --type '<Del>' --keys-file FILE     no board: the keys for sim/ulx3s.sh +keys=FILE
 
-The board is shared: take it first (fpga-lease take --for 20m --what "..."). Standard library only.
+Standard library only.
 The board's design (UART_KBD) takes every byte as a scan code of a PS/2 keyboard, set 2. US layout.
 """
 import argparse, os, re, select, sys, termios, time, tty

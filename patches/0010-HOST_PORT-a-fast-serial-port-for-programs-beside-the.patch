@@ -1,0 +1,318 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Sun, 27 Dec 2026 02:23:58 -0800
+Subject: [PATCH] HOST_PORT: a fast serial port for programs, beside the typed
+ keys
+
+208h/209h: a program takes the incoming bytes for itself, from a FIFO of 2 KB, and can switch both directions to
+3 Mbit/s. Without it nothing changes: the debug output and UART_KBD at 115200. A reset brings that back.
+Test: sim/host_port/tb_host_port.sv
+---
+ hw/rtl/cpu/core/cpu_io.v      |   4 +-
+ hw/rtl/pc_soc.f               |   1 +
+ hw/rtl/port/host_port.v       | 121 ++++++++++++++++++++++++++++++++++
+ hw/rtl/top/pc_soc.v           |  22 ++++++-
+ sim/host_port/tb_host_port.sv |  65 ++++++++++++++++++
+ 5 files changed, 208 insertions(+), 5 deletions(-)
+ create mode 100644 hw/rtl/port/host_port.v
+ create mode 100644 sim/host_port/tb_host_port.sv
+
+diff --git a/hw/rtl/cpu/core/cpu_io.v b/hw/rtl/cpu/core/cpu_io.v
+index 7e5ea27..5831258 100644
+--- a/hw/rtl/cpu/core/cpu_io.v
++++ b/hw/rtl/cpu/core/cpu_io.v
+@@ -38,10 +38,10 @@ function oob_f(input [15:0] a, input [1:0] b);
+     (a == 16'h0070 && b == 2'b00) || (a >= 16'h0074 && a < 16'h0080) ||
+     (a == 16'h00A0 && b == 2'b00) || (a >= 16'h00A4 && a < 16'h00C0) ||
+     (a >= 16'h00E0 && a < 16'h00E8) || (a == 16'h00EC) || (a >= 16'h00F4 && a < 16'h01CC) ||
+-    (a >= 16'h01D4 && a < 16'h01F0) || (a >= 16'h01F8 && a < 16'h0200) || (a >= 16'h0208 && a < 16'h0220) || (a >= 16'h0230 && a < 16'h02A0) || (a >= 16'h02C0 && a < 16'h0300) ||
++    (a >= 16'h01D4 && a < 16'h01F0) || (a >= 16'h01F8 && a < 16'h0200) || (a >= 16'h020C && a < 16'h0220) || (a >= 16'h0230 && a < 16'h02A0) || (a >= 16'h02C0 && a < 16'h0300) ||
+     (a >= 16'h0320 && a < 16'h0330) || (a >= 16'h0334 && a < 16'h0388) ||
+     (a >= 16'h038C && a < 16'h03B0) ||     // (0x38A / 0x38B, OPL3 bank 2, reach the bus)
+-    // (0x200-0x207: the game port 0x201 and the USB diagnostics 0x204-0x207 reach the bus - gameport.v)
++    // (0x200-0x20B: the game port 0x201, the USB diagnostics 0x204-0x207 - gameport.v - and host_port.v's 0x208 / 0x209 reach the bus)
+     (a >= 16'h03E0 && a < 16'h03F0) || (a >= 16'h03F8 && a < 16'h0400) || (a >= 16'h0404 && a < 16'h8888) ||
+     (a >= 16'h88A0);                    // (0x8888-0x889F: console, exit, settings flash, the disk size port, the CD port)
+ endfunction
+diff --git a/hw/rtl/pc_soc.f b/hw/rtl/pc_soc.f
+index 3410f82..40ba3c8 100644
+--- a/hw/rtl/pc_soc.f
++++ b/hw/rtl/pc_soc.f
+@@ -100,6 +100,7 @@ hw/rtl/port/usbh_enum.v
+ hw/rtl/port/usbh_host.v
+ hw/rtl/port/uart_tx.v
+ hw/rtl/port/uart_rx.v
++hw/rtl/port/host_port.v
+ hw/rtl/port/debug_monitor.v
+ hw/rtl/port/dbg_snap.v
+ hw/rtl/port/tf_report.v
+diff --git a/hw/rtl/port/host_port.v b/hw/rtl/port/host_port.v
+new file mode 100644
+index 0000000..0566c3a
+--- /dev/null
++++ b/hw/rtl/port/host_port.v
+@@ -0,0 +1,121 @@
++// Copyright 2026 SiGMan - Apache License 2.0 (see LICENSE)
++//
++// The serial port to the computer (define HOST_PORT): the debug monitor's output and the typed keys (UART_KBD) as before, and a
++// fast way for files into the PC. A program can take the incoming bytes for itself, and switch both directions to a higher rate.
++//
++//   208h read   the next byte that came in; it leaves the FIFO (2048 bytes). Nothing there: any value
++//   209h read   { 1010, still sending, overflow, fast, a byte is there }. A 16-bit read of 208h gives both, the state from before
++//               the byte was taken: "in ax, dx" and a look at bit 0 of ah is all that a loop needs
++//   209h write  bit 0: take the bytes (they are not typed any more), bit 1: fast. Empties the FIFO, clears the overflow.
++//
++// A reset of the PC brings back the slow rate and the typing.
++// A bit's length is counted in half clocks, so 3 Mbit/s is exact at 37.5 MHz (12.5 clocks).
++module host_port #(
++    parameter CLK_HZ       = 50_000_000,
++    parameter CLKS_PER_BIT = 434,               // slow
++    parameter FAST_BAUD    = 3_000_000
++)(
++    input               clk,
++    input               rst_n,
++
++    input       [15:0]  io_address,
++    input       [3:0]   io_byteenable,
++    input               io_read,
++    input               io_write,
++    input       [31:0]  io_writedata,
++    output              sel,
++    output reg          io_readdatavalid,
++    output reg  [31:0]  io_readdata,
++
++    input               rx,
++    output              key_valid,              // a byte to be typed
++    output      [7:0]   key_data,
++
++    input               tx_valid,
++    input       [7:0]   tx_data,
++    output              tx_ready,
++    output reg          tx
++);
++
++localparam [15:0] SLOW2 = 2 * CLKS_PER_BIT;
++localparam [15:0] FAST2 = (2 * CLK_HZ + FAST_BAUD / 2) / FAST_BAUD;
++
++reg         take, fast;
++wire [15:0] bit2 = fast ? FAST2 : SLOW2;        // half clocks a bit
++
++assign sel = io_address == 16'h0208;
++wire   rd_data = io_read  && sel && io_byteenable[0];
++wire   wr_ctl  = io_write && sel && io_byteenable[1];
++
++// ---------------------------------------------------------------- in
++reg  [1:0]  rx_s;
++reg  [3:0]  rx_n;                               // 0 idle, 1 start, 2-9 data, 10 stop
++reg  [15:0] rx_c;                               // half clocks to the next sample
++reg         got;
++reg  [7:0]  got_data;
++always @(posedge clk) begin
++    rx_s <= { rx_s[0], rx };
++    got  <= 1'b0;
++    if (!rst_n || wr_ctl) begin
++        rx_n <= 4'd0; rx_c <= 16'd0;
++        if (!rst_n) rx_s <= 2'b11;
++    end else if (rx_n == 4'd0) begin
++        if (!rx_s[1]) begin rx_n <= 4'd1; rx_c <= { 1'b0, bit2[15:1] }; end     // to the start bit's middle
++    end else if (rx_c > 16'd2) begin
++        rx_c <= rx_c - 16'd2;
++    end else begin
++        rx_c <= rx_c + bit2 - 16'd2;
++        if (rx_n == 4'd1) rx_n <= rx_s[1] ? 4'd0 : 4'd2;                        // (1: a glitch, no start bit)
++        else if (rx_n <= 4'd9) begin got_data <= { rx_s[1], got_data[7:1] }; rx_n <= rx_n + 4'd1; end
++        else begin got <= rx_s[1]; rx_n <= 4'd0; end
++    end
++end
++assign key_valid = got && !take;
++assign key_data  = got_data;
++
++(* ram_style = "block" *) reg [7:0] fifo [0:2047];
++reg  [11:0] wp, rp, wp_seen;                    // wp_seen: what the RAM's output can show already
++reg  [7:0]  head;
++reg         overflow;
++wire        there = wp_seen != rp;
++wire        full  = wp[11] != rp[11] && wp[10:0] == rp[10:0];
++wire        put   = got && take && !full;
++always @(posedge clk) begin
++    if (put) fifo[wp[10:0]] <= got_data;
++    head <= fifo[rp[10:0]];
++    wp_seen <= wp;
++    if (put) wp <= wp + 12'd1;
++    if (got && take && full) overflow <= 1'b1;
++    if (rd_data && there) rp <= rp + 12'd1;
++    if (!rst_n || wr_ctl) begin wp <= 12'd0; rp <= 12'd0; wp_seen <= 12'd0; overflow <= 1'b0; end
++end
++
++// ---------------------------------------------------------------- out
++reg  [9:0]  tx_s;                               // { stop, data, start }
++reg  [3:0]  tx_n;
++reg  [15:0] tx_c;
++assign tx_ready = tx_n == 4'd0;
++always @(posedge clk) begin
++    if (!rst_n) begin
++        tx <= 1'b1; tx_n <= 4'd0; tx_c <= 16'd0;
++    end else if (tx_ready) begin
++        if (tx_valid) begin tx_s <= { 1'b1, tx_data, 1'b0 }; tx_n <= 4'd10; tx_c <= bit2; tx <= 1'b0; end
++    end else if (tx_c > 16'd3) begin
++        tx_c <= tx_c - 16'd2;
++    end else begin
++        tx_c <= tx_c + bit2 - 16'd2;
++        tx_s <= { 1'b1, tx_s[9:1] };
++        tx_n <= tx_n - 4'd1;
++        tx   <= tx_n == 4'd1 || tx_s[1];
++    end
++end
++
++// ---------------------------------------------------------------- the ports
++always @(posedge clk) begin
++    io_readdatavalid <= io_read && sel && rst_n;
++    io_readdata      <= { 16'hFFFF, 4'hA, !tx_ready || tx_valid, overflow, fast, there, head };
++    if (!rst_n) begin take <= 1'b0; fast <= 1'b0; end
++    else if (wr_ctl) begin take <= io_writedata[8]; fast <= io_writedata[9]; end
++end
++
++endmodule
+diff --git a/hw/rtl/top/pc_soc.v b/hw/rtl/top/pc_soc.v
+index 6b24040..4a05b49 100644
+--- a/hw/rtl/top/pc_soc.v
++++ b/hw/rtl/top/pc_soc.v
+@@ -1215,7 +1215,8 @@ wire sel_net;                                   // 0x300-0x31F: NE2000 (ne2000.v
+ wire sel_sb;                                    // 0x220-0x22F: Sound Blaster 16 (sb16.v)
+ wire sel_blt;                                   // 0x2A0-0x2BF: 2D blitter (blt2d.v)
+ wire sel_gp;                                    // 0x201: game port (gameport.v: a USB gamepad on either port); 0x204-0x207 USB diagnostics
+-wire sel_local   = !sel_vga && !sel_pc && !sel_hdd && !sel_ide3f6 && !sel_asvga && !sel_net && !sel_sb && !sel_blt && !sel_gp && !sel_fdc;  // console, exit, all-ones default
++wire sel_host;                                  // 0x208/0x209: the serial port to the computer (host_port.v, define HOST_PORT)
++wire sel_local   = !sel_vga && !sel_pc && !sel_hdd && !sel_ide3f6 && !sel_asvga && !sel_net && !sel_sb && !sel_blt && !sel_gp && !sel_fdc && !sel_host;  // console, exit, all-ones default
+ 
+ wire        vio_waitrequest, vio_readdatavalid;
+ wire [31:0] vio_readdata;
+@@ -1247,7 +1248,8 @@ reg         dio_readdatavalid;
+ reg  [31:0] dio_readdata;
+ wire        nio_readdatavalid, sio_readdatavalid, gio_readdatavalid;
+ wire [31:0] nio_readdata, sio_readdata, gio_readdata;
+-wire        fio_waitrequest, fio_readdatavalid;
++wire        fio_waitrequest, fio_readdatavalid, xio_readdatavalid;
++wire [31:0] xio_readdata;
+ wire [31:0] fio_readdata;
+ `ifdef CORE3
+ assign      sel_blt = 1'b0;                     // (core 3: the blitter is on clk_cpu, its ports never come here)
+@@ -1262,10 +1264,11 @@ wire [31:0] bio_rd_s  = bio_readdata;
+ wire [15:0] nv_rdata;
+ wire [31:0] hdcfg_rd;                           // ide_sd's ports: all ones unless 0x8890-0x889C was read
+ assign io_readdatavalid = vio_readdatavalid | pio_readdatavalid | hio_readdatavalid | h3f6_readdatavalid |
+-                          dio_readdatavalid | local_readdatavalid | nio_readdatavalid | sio_readdatavalid | bio_rdv_s | gio_readdatavalid | fio_readdatavalid;
++                          dio_readdatavalid | local_readdatavalid | nio_readdatavalid | sio_readdatavalid | bio_rdv_s | gio_readdatavalid | fio_readdatavalid | xio_readdatavalid;
+ assign io_readdata      = nio_readdatavalid  ? nio_readdata  :
+                           sio_readdatavalid  ? sio_readdata  :
+                           gio_readdatavalid  ? gio_readdata  :
++                          xio_readdatavalid  ? xio_readdata  :
+                           vio_readdatavalid  ? vio_rd        :
+                           pio_readdatavalid  ? pio_readdata  :
+                           hio_readdatavalid  ? hio_readdata  :
+@@ -1469,7 +1472,9 @@ wire       urx_valid;
+ wire [7:0] urx_data;
+ reg        uk_full;
+ reg  [7:0] uk_byte;
++`ifndef HOST_PORT                               // (else host_port, below)
+ uart_rx #(.CLKS_PER_BIT(CLKS_PER_BIT)) urx (.clk(clk), .rst_n(rst_n), .rx(uart_rx), .valid(urx_valid), .data(urx_data));
++`endif
+ `ifdef CORE3
+ `ifdef DEBUG_SNAP
+ // (core 3 DEBUG_SNAP) the escape byte C3h (no set-2 scan code) and the 8 bytes after it (least significant first) set
+@@ -1880,6 +1885,16 @@ debug_monitor #(.HB_CYCLES(HB_CYCLES)) dbgmon (
+     .out_ready      (uart_ready && !console_wr)
+ );
+ 
++`ifdef HOST_PORT                                // (needs UART_KBD)
++host_port #(.CLK_HZ(CLK_HZ), .CLKS_PER_BIT(CLKS_PER_BIT)) host (
++    .clk(clk), .rst_n(rst_n),
++    .io_address(io_address), .io_byteenable(io_byteenable), .io_read(io_read), .io_write(io_write), .io_writedata(io_writedata),
++    .sel(sel_host), .io_readdatavalid(xio_readdatavalid), .io_readdata(xio_readdata),
++    .rx(uart_rx), .key_valid(urx_valid), .key_data(urx_data),
++    .tx_valid(console_wr || dbg_valid), .tx_data(console_wr ? io_byte : dbg_data), .tx_ready(uart_ready), .tx(uart_tx)
++);
++`else
++assign sel_host = 1'b0, xio_readdatavalid = 1'b0, xio_readdata = 32'd0;
+ uart_tx #(.CLKS_PER_BIT(CLKS_PER_BIT)) uart (
+     .clk  (clk),
+     .rst_n(rst_n),
+@@ -1888,6 +1903,7 @@ uart_tx #(.CLKS_PER_BIT(CLKS_PER_BIT)) uart (
+     .ready(uart_ready),
+     .tx   (uart_tx)
+ );
++`endif
+ 
+ always @(posedge clk) begin
+     if (!rst_n) begin
+diff --git a/sim/host_port/tb_host_port.sv b/sim/host_port/tb_host_port.sv
+new file mode 100644
+index 0000000..0ba4f83
+--- /dev/null
++++ b/sim/host_port/tb_host_port.sv
+@@ -0,0 +1,65 @@
++// host_port.v: both rates in both directions with the other side's clock 2 % off, typed or taken, the FIFO's end, and a loop that
++// reads as the CPU does. usage: verilator --binary --timing ... tb_host_port.sv host_port.v
++`timescale 1ps/1ps
++module tb_host_port;
++    localparam real CLK = 1.0e12 / 37.5e6;
++    logic clk = 0, rst_n = 0;
++    always #(CLK / 2) clk = !clk;
++    logic [15:0] io_address = 0; logic [3:0] io_byteenable = 0; logic io_read = 0, io_write = 0, sel, io_readdatavalid; logic [31:0] io_writedata = 0, io_readdata;
++    logic rx = 1, key_valid, tx_valid = 0, tx_ready, tx; logic [7:0] key_data, tx_data = 0;
++    host_port #(.CLK_HZ(37_500_000), .CLKS_PER_BIT(326)) dut (.*);
++    int errors = 0;
++    task check(input logic ok, input string what);
++        if (!ok) errors++;
++        $display("%s %s", ok ? "ok   " : "WRONG", what);
++    endtask
++    task send(input logic [7:0] b, input real bit_ps);
++        rx = 0; #(bit_ps); for (int i = 0; i < 8; i++) begin rx = b[i]; #(bit_ps); end rx = 1; #(bit_ps);
++    endtask
++    logic [7:0] keys [$], heard [$];
++    always @(posedge clk) if (key_valid) keys.push_back(key_data);
++    real hear_bit = 1.0e12 / 115200.0;
++    logic [7:0] h;
++    initial forever begin @(negedge tx); #(hear_bit * 1.5); for (int i = 0; i < 8; i++) begin h[i] = tx; #(hear_bit); end if (!tx) begin errors++; $display("WRONG a stop bit"); end heard.push_back(h); end
++    logic [15:0] v;
++    task in16(output logic [15:0] r);
++        @(posedge clk) #1 io_address = 16'h208; io_byteenable = 4'b0011; io_read = 1; @(posedge clk) #1 io_read = 0; @(posedge clk); r = io_readdata[15:0]; if (!io_readdatavalid) errors++;
++        repeat (12) @(posedge clk);
++    endtask
++    task ctl(input logic [7:0] c);
++        @(posedge clk) #1 io_address = 16'h208; io_byteenable = 4'b0010; io_writedata = {16'd0, c, 8'd0}; io_write = 1; @(posedge clk) #1 io_write = 0; repeat (4) @(posedge clk);
++    endtask
++    task say(input logic [7:0] b);
++        @(posedge clk) #1 tx_data = b; tx_valid = 1; do @(posedge clk); while (!tx_ready); #1 tx_valid = 0;
++    endtask
++    int n, bad, seen;
++    initial begin
++        repeat (5) @(posedge clk); rst_n = 1; repeat (5) @(posedge clk);
++        for (int i = 0; i < 8; i++) send(8'(i * 37 + 5), 1.0e12 / 115200.0 * (i[0] ? 1.02 : 0.98));
++        bad = keys.size() != 8; foreach (keys[i]) if (keys[i] != 8'(i * 37 + 5)) bad++;
++        in16(v); check(bad == 0 && v[15:8] == 8'hA0, "slow: eight bytes are typed, the FIFO stays empty");
++        say(8'h55); say(8'hC3); #(1.0e12 / 115200.0 * 11); check(heard.size() == 2 && heard[0] == 8'h55 && heard[1] == 8'hC3, "slow: two bytes out");
++        ctl(8'h03); hear_bit = 1.0e12 / 3.0e6; keys.delete(); heard.delete();
++        in16(v); check(v[15:8] == 8'hA2, "taken and fast");
++        for (int late = 0; late < 3; late++) begin
++            n = 0; bad = 0;
++            fork
++                for (int i = 0; i < 6000; i++) send(8'(i * 91 + (i >> 8)), 1.0e12 / 3.0e6 * (late == 0 ? 1.0 : late == 1 ? 1.02 : 0.98));
++                while (n < 6000) begin in16(v); if (v[8]) begin if (v[7:0] != 8'(n * 91 + (n >> 8))) bad++; n++; end if (n == 1000 && late == 0) begin #3.0e9; end end
++            join
++            check(bad == 0 && !v[10], $sformatf("fast: 6000 bytes in without a gap, the other clock %s, %0d wrong", late == 0 ? "exact, with a pause of 3 ms" : late == 1 ? "2 %% slow" : "2 %% fast", bad));
++        end
++        check(keys.size() == 0, "none of them was typed");
++        for (int i = 0; i < 200; i++) say(8'(i * 7)); #(hear_bit * 12);
++        bad = heard.size() != 200; foreach (heard[i]) if (heard[i] != 8'(i * 7)) bad++;
++        check(bad == 0, "fast: 200 bytes out without a gap");
++        for (int i = 0; i < 2100; i++) send(8'(i), 1.0e12 / 3.0e6);
++        in16(v); check(v[10] && v[8], "2100 bytes nobody reads: overflow");
++        n = v[7:0] == 0; bad = 0; while (v[8]) begin in16(v); if (v[8]) begin if (v[7:0] != 8'(n)) bad++; n++; end end
++        check(n == 2048 && bad == 0, $sformatf("the first %0d of them are there", n));
++        ctl(8'h03); in16(v); check(v[15:8] == 8'hA2, "empty again");
++        rst_n = 0; repeat (3) @(posedge clk); rst_n = 1; repeat (3) @(posedge clk);
++        send(8'h1C, 1.0e12 / 115200.0); in16(v); check(keys.size() == 1 && keys[0] == 8'h1C && v[15:8] == 8'hA0, "after a reset the keys are typed again");
++        $display("host_port: %s", errors == 0 ? "PASS" : "FAIL"); $finish;
++    end
++endmodule

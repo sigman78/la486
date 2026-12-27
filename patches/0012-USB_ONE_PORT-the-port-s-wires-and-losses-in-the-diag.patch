@@ -1,0 +1,112 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Sun, 27 Dec 2026 03:08:51 -0800
+Subject: [PATCH] USB_ONE_PORT: the port's wires and losses in the diagnostics
+ (204h, 205h)
+
+D+ and D- as they are, so a program can see what a dead device does to them. The count of losses was port 2's.
+---
+ hw/rtl/port/gameport.v  |  7 ++++---
+ hw/rtl/port/usb_ports.v | 18 +++++++++++++-----
+ hw/rtl/top/pc_soc.v     |  6 +++---
+ 3 files changed, 20 insertions(+), 11 deletions(-)
+
+diff --git a/hw/rtl/port/gameport.v b/hw/rtl/port/gameport.v
+index e6e86e9..a10d328 100644
+--- a/hw/rtl/port/gameport.v
++++ b/hw/rtl/port/gameport.v
+@@ -29,11 +29,12 @@ module gameport #(
+     input               pad_l, pad_r, pad_u, pad_d,
+     input               pad_a, pad_b, pad_x, pad_y,
+     input               kbmode,                 // clk domain (usb_keyboard): the pad is in keyboard mode - no joystick
+-    // diagnostics at 204h-207h (usbclk domain, sampled): 204h port 2 device losses; 205h { 2'b0, connected,
+-    // conerr, port 2 type[1:0], port 1 type[1:0] } (port 2 = JD3/4); 206h / 207h port 2's host diagnostics (usbh_enum diag)
++    // diagnostics at 204h-207h (usbclk domain, sampled): 204h port 2 device losses; 205h { D+, D- as they are now, connected,
++    // conerr, port 2 type[1:0], port 1 type[1:0] } (port 2 = JD3/4); 206h / 207h port 2's host diagnostics (usbh_enum diag). With USB_ONE_PORT all of it is that port's
+     input       [7:0]   dbg_wd,
+     input       [1:0]   dbg_type_kbd, dbg_type_mouse,
+     input               dbg_conerr, dbg_conn,
++    input       [1:0]   dbg_line,
+     input       [13:0]  dbg_pc
+ );
+ 
+@@ -42,7 +43,7 @@ wire   sel_dbg = io_address == 16'h0204;
+ assign sel = sel_gp || sel_dbg;
+ reg [31:0] dg1, dg2;
+ always @(posedge clk) begin
+-    dg1 <= { 2'b00, dbg_pc, 2'b00, dbg_conn, dbg_conerr, dbg_type_mouse, dbg_type_kbd, dbg_wd };
++    dg1 <= { 2'b00, dbg_pc, dbg_line, dbg_conn, dbg_conerr, dbg_type_mouse, dbg_type_kbd, dbg_wd };
+     dg2 <= dg1;
+ end
+ 
+diff --git a/hw/rtl/port/usb_ports.v b/hw/rtl/port/usb_ports.v
+index 4e71643..e410bda 100644
+--- a/hw/rtl/port/usb_ports.v
++++ b/hw/rtl/port/usb_ports.v
+@@ -34,10 +34,11 @@ module usb_ports #(
+     // gamepad on either port: { left, right, up, down, A, B, X Y, L, R, Select, Start }, 0 while none
+     output      [11:0]  pad,
+ 
+-    // port 2 diagnostics (gameport.v shows them at I/O 204h-207h)
++    // port 2 diagnostics (gameport.v shows them at I/O 204h-207h); USB_ONE_PORT: port 1's
+     output reg  [7:0]   dbg_wd,         // times a recognised device was lost (wraps)
+     output      [13:0]  dbg_diag,       // usbh_enum diag: { state, last result, transmission errors }
+-    output              dbg_conn
++    output              dbg_conn,
++    output reg  [1:0]   dbg_line        // { D+, D- } as they are
+ );
+ 
+ // LEDs to the USB domain, in HID order {scroll, caps, num}. A change can be seen with its
+@@ -116,11 +117,18 @@ assign m_dx  = m2 ? mx2 : mx1;
+ assign m_dy  = m2 ? my2 : my1;
+ 
+ // ---------------------------------------------------------------- port 2 diagnostics
+-reg [1:0] typ2_q;
++`ifdef USB_ONE_PORT
++wire [1:0] typd = typ1;
++always @(posedge usbclk) dbg_line <= { usb1_dp, usb1_dm };
++`else
++wire [1:0] typd = typ2;
++always @(posedge usbclk) dbg_line <= { usb2_dp, usb2_dm };
++`endif
++reg [1:0] typd_q;
+ always @(posedge usbclk) begin
+-    typ2_q <= typ2;
++    typd_q <= typd;
+     if (!usbrst_n) dbg_wd <= 8'd0;
+-    else if (typ2_q != 2'd0 && typ2 == 2'd0) dbg_wd <= dbg_wd + 8'd1;
++    else if (typd_q != 2'd0 && typd == 2'd0) dbg_wd <= dbg_wd + 8'd1;
+ end
+ 
+ endmodule
+diff --git a/hw/rtl/top/pc_soc.v b/hw/rtl/top/pc_soc.v
+index 4db61de..6975442 100644
+--- a/hw/rtl/top/pc_soc.v
++++ b/hw/rtl/top/pc_soc.v
+@@ -1437,7 +1437,7 @@ wire [2:0] kbd_leds;                    // the 8042's LED command, back to the U
+ // mouse reports to usb_mouse, whichever port they come from.
+ wire [11:0] pad;                                // a gamepad on either port (usb_clk domain) -> gameport / pad keys
+ wire        pad_on = usb_dev_type == 2'd3 || usb2_dev_type == 2'd3;
+-wire [7:0]  usb2_dbg_wd; wire [13:0] usb2_dbg_pc; wire usb2_dbg_conn, usb2_conerr;
++wire [7:0]  usb2_dbg_wd; wire [13:0] usb2_dbg_pc; wire usb2_dbg_conn, usb2_conerr; wire [1:0] usb_dbg_line;
+ wire        pad_kbmode;                         // usb_keyboard -> gameport: the pad is in keyboard mode
+ wire        uk_rep, uk_on, um_rep, um_on;
+ wire [7:0]  uk_mod, uk_1, uk_2, uk_3, uk_4, um_btn, um_dx, um_dy;
+@@ -1449,7 +1449,7 @@ usb_ports #(.CLK_MS(USB_CLK_MS)) uports (
+     .k_rep(uk_rep), .k_on(uk_on), .k_mod(uk_mod), .k_1(uk_1), .k_2(uk_2), .k_3(uk_3), .k_4(uk_4),
+     .m_rep(um_rep), .m_on(um_on), .m_btn(um_btn), .m_dx(um_dx), .m_dy(um_dy),
+     .pad(pad),
+-    .dbg_wd(usb2_dbg_wd), .dbg_diag(usb2_dbg_pc), .dbg_conn(usb2_dbg_conn)
++    .dbg_wd(usb2_dbg_wd), .dbg_diag(usb2_dbg_pc), .dbg_conn(usb2_dbg_conn), .dbg_line(usb_dbg_line)
+ );
+ usb_keyboard #(.CLK_HZ(CLK_HZ)) ukbd (
+     .clk      (clk),
+@@ -1561,7 +1561,7 @@ gameport #(.CLK_HZ(CLK_HZ)) gp (
+     .pad_l(pad[11]), .pad_r(pad[10]), .pad_u(pad[9]), .pad_d(pad[8]),
+     .pad_a(pad[7]), .pad_b(pad[6]), .pad_x(pad[5]), .pad_y(pad[4]), .kbmode(pad_kbmode),
+     .dbg_wd(usb2_dbg_wd), .dbg_type_kbd(usb_dev_type), .dbg_type_mouse(usb2_dev_type), .dbg_conerr(usb2_conerr),
+-    .dbg_conn(usb2_dbg_conn), .dbg_pc(usb2_dbg_pc)
++    .dbg_conn(usb2_dbg_conn), .dbg_line(usb_dbg_line), .dbg_pc(usb2_dbg_pc)
+ );
+ 
+ ps2_device #(.MOUSE(1)) mouse (
