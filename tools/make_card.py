@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Make the content of an SD card for the PC: a bootable FreeDOS disk of about 500 MB with games on it.
 
-  make_card.py FD13LITE.img card.img [PACKAGE.zip | FOLDER | NAME=FOLDER | FILE ...]
+  make_card.py [--bare] FD13LITE.img card.img [PACKAGE.zip | FOLDER | NAME=FOLDER | FILE ...]
 
 FD13LITE.img is in FD13-LiteUSB.zip (https://www.freedos.org/download/): its boot sectors, kernel, shell and tools are
-used. The rest is what else should be on it:
+used; with --bare only its boot sectors, kernel and shell. The rest is what else should be on it:
 
   PACKAGE.zip   a package of FreeDOS's repository (https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/repositories/latest/),
                 or a zip of DJGPP's. Its GAMES and SOUND folders go to C:\\GAMES and C:\\SOUND, its BIN folder to
@@ -226,6 +226,7 @@ class Disk:
 
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument('--bare', action='store_true')
     a.add_argument('freedos')
     a.add_argument('card')
     a.add_argument('more', nargs='*')
@@ -235,6 +236,8 @@ def main():
     if any(n not in source for n in (kernel, shell, dos)):
         sys.exit('no FreeDOS in ' + a.freedos)
     tree = {n: source[n] for n in (kernel, shell, dos)}
+    if a.bare:
+        tree[dos] = {name83('BIN'): {shell: source[dos][name83('BIN')][shell]}}
     tree[name83('FDCONFIG.SYS')] = File(CONFIG.replace('\n', '\r\n').encode())
     tree[name83('FDAUTO.BAT')] = File(STARTUP.replace('\n', '\r\n').encode())
     tree[name83('TEMP')] = {}
