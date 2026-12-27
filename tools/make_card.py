@@ -13,6 +13,9 @@ used. The rest is what else should be on it:
   NAME=FOLDER   goes to C:\\NAME
   FILE          goes to C:\\FREEDOS\\BIN
 
+Programs that are on the card can be started by one word (C:\\BAT); the PC lists them when it starts. Our own DOS programs are added
+if dos/build.sh has made them.
+
 Many 32-bit programs need a DOS extender. These three serve nearly all of them:
 
   util/dos32a.zip of the repository above      DOS/32A, also stored as DOS4GW.EXE for programs that ask for that
@@ -59,8 +62,14 @@ SHELLHIGH=\FREEDOS\BIN\COMMAND.COM \FREEDOS\BIN /E:2048 /P=\FDAUTO.BAT
 
 # What can be started by one word from anywhere: a small batch file in C:\BAT, for each program that is on the disk.
 START_FILES = [('Games', [
-    ('wing', r'GAMES\WING', 'WING.EXE'), ('kilo', r'GAMES\KILOBLAS', 'KILO.BAT'), ('bird', r'GAMES\FLPYBIRD', 'FLPYBIRD.COM'),
-    ('tetris', r'GAMES\VITETRIS', 'TETRIS.EXE'), ('blkdrop', r'GAMES\BLKDROP', 'BLKDROP.EXE'), ('snake', r'GAMES\EWSNAKE', 'EWSNAKE.EXE')]),
+    ('kilo', r'GAMES\KILOBLAS', 'KILO.BAT'), ('bird', r'GAMES\FLPYBIRD', 'FLPYBIRD.COM'), ('tetris', r'GAMES\VITETRIS', 'TETRIS.EXE'),
+    ('doom', r'GAMES\DOOM', 'DOOM.EXE'), ('freedoom', r'GAMES\FREEDOOM\PHASE1', 'SMMU.EXE'), ('heretic', r'GAMES\HERETIC', 'HERETIC.EXE'),
+    ('wolf', r'GAMES\WOLF3D', 'WOLF3D.EXE'), ('sc2', r'GAMES\SC2DEMO', 'SC2_DEMO.EXE')]),
+    ('', [('raptor', r'GAMES\RAPTOR', 'RAP.EXE'), ('tyrian', r'GAMES\TYRIAN', 'TYRIAN.EXE'), ('duke2', r'GAMES\DUKE2', 'NUKEM2.EXE'),
+    ('jazz', r'GAMES\JAZZ', 'JAZZ.EXE'), ('omf', r'GAMES\OMF', 'OMF.EXE'), ('pinball', r'GAMES\PINBALL', 'PINBALL.EXE'),
+    ('xargon', r'GAMES\XARGON', 'XARGON.BAT')]),
+    ('Need SVGA', [('wing', r'GAMES\WING', 'WING.EXE'), ('snake', r'GAMES\EWSNAKE', 'EWSNAKE.EXE')]),
+    ('Need a mouse', [('blkdrop', r'GAMES\BLKDROP', 'BLKDROP.EXE')]),
     ('Music', [('play', 'MUSIC', r'C:\SOUND\OPENCP\CP.EXE')]),
     ('Tools', [('vc', None, r'C:\VC\VC.COM'), ('tp', None, r'C:\TP\TURBO.EXE')]),
     ('Benchmarks', [
@@ -80,7 +89,7 @@ def start_files(there):
                 out[name.upper() + '.BAT'] = '@echo off\n' + (f'C:\ncd \\{folder}\n{run}cd \\\n' if folder else run)
                 names.append(name)
         if names:
-            hello += f'echo {title + ":":12}{"  ".join(names)}\n'
+            hello += f'echo {title + ":" if title else "":14}{"  ".join(names)}\n'
     out['HELLO.BAT'] = hello + 'echo.\n'
     return {n: File(t.replace('\n', '\r\n').encode()) for n, t in out.items()}
 
@@ -263,6 +272,13 @@ def main():
     tools = tree[dos][name83('BIN')]
     if name83('DOS32A.EXE') in tools:
         tools.setdefault(name83('DOS4GW.EXE'), tools[name83('DOS32A.EXE')])
+
+    ours = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'build', 'dos')
+    for n, where in (('RECV.COM', []), ('NOVESA.COM', ['FREEDOS', 'BIN']), ('USBLOG.COM', ['FREEDOS', 'BIN'])):
+        if os.path.exists(os.path.join(ours, n)):
+            put(tree, [*where, n], File(open(os.path.join(ours, n), 'rb').read()))
+        else:
+            print(f'without {n}: dos/build.sh makes it')
 
     def there(path):
         x = tree

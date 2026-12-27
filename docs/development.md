@@ -95,8 +95,8 @@ yosys takes 4 minutes, nextpnr from 20 minutes to more than an hour with 2 GB of
 
 ## Files over the serial cable
 
-`tools/send.py` types a small loader into DOS (`--install`, once), which brings `RECV.COM` onto the disk. After that it copies files and
-folders, and reads each one back to compare it. With the fast port (`patches/0010`, I/O ports 208h and 209h) the line runs at 3 Mbit/s:
+`tools/send.py` copies files and folders to the PC and reads each one back to compare it. `RECV.COM` receives them; `tools/make_card.py` puts
+it on the card. On a card without it, `tools/send.py --install` types a small loader into DOS that fetches it. With the fast port (`patches/0010`, I/O ports 208h and 209h) the line runs at 3 Mbit/s:
 1.8 MB took 12 seconds on the board, reading back included.
 Without it the bytes go the keyboard's way, at 0.8 KB a second.
 

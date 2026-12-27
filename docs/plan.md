@@ -14,7 +14,8 @@ Numbers are measured with yosys 0.72 and nextpnr 0.11 at speed grade 6 unless th
 | 4. Sound over HDMI and on the jack | a protected-mode game plays with music | sound works on the board; the game is still to be tried |
 | 5. Mouse | it moves in a DOS program | open |
 | 6. Speed | 50 MHz | open, the PC runs at 37.5 MHz |
-| 7. Extras: floppy images, higher resolutions, network | | open |
+| 7. SVGA at 640x480 | a program that asks for VESA mode 101h shows its picture | later |
+| 8. Extras: floppy images, network | | open |
 
 ### Next
 
@@ -55,7 +56,8 @@ open486's PC remains the fallback if logic runs out.
 The x87 costs 18k cells. Programs that need it, such as Quake, do not run. `patches/0001` makes the PC an honest 486SX: x87 instructions do
 nothing, probes find no x87, and with `CR0.EM` set they fault for an emulator.
 
-VGA is enough for the games this is for, so the SVGA modes stay out; their scanout alone would cost about 1,900 cells. The VGA BIOS still
+The SVGA modes are left for later (step 7); VGA is enough for most of the games this is for. Their scanout costs about 1,900 cells, and
+640x480 needs only the 25 MHz pixel clock that is there already. The VGA BIOS still
 reports them, and `NOVESA.COM` (`dos/novesa.S`) hides them from programs that would otherwise draw where nobody can see it.
 
 ### One SDRAM for everything

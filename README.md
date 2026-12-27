@@ -37,10 +37,11 @@ synth/build.sh
 openFPGALoader -b ulx3s build/ulx3s/ulx3s_pc.bit        # until power-off
 ```
 
-**2. Make the SD card** from `FD13LITE.img` of [FreeDOS 1.3 LiteUSB](https://www.freedos.org/download/) FreeDOS game packages and the DOS
-extenders that 32-bit programs need. `tools/make_card.py --help` says where to get them.
+**2. Make the SD card** from `FD13LITE.img` of [FreeDOS 1.3 LiteUSB](https://www.freedos.org/download/), FreeDOS
+game packages and the DOS extenders that 32-bit programs need. `tools/make_card.py --help` says where to get them.
 
 ```bash
+dos/build.sh
 tools/make_card.py FD13LITE.img card.img game.zip dos32a.zip csdpmi7b.zip emu387.dxe
 sudo tools/write_card.sh card.img /dev/sdX              # ERASES the card, after a backup of its first 520 MB
 ```
@@ -51,7 +52,6 @@ refuses 70 Hz, and switch 2 on for sound over HDMI. FIRE1 is reset.
 **4. Copy more files** over the USB cable, while DOS is at its prompt:
 
 ```bash
-dos/build.sh && tools/send.py --install                 # once
 tools/send.py mygame/ 'C:\GAMES'
 ```
 
