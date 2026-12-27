@@ -60,7 +60,8 @@ sim/ulx3s.sh usb +ms=260 +see_from=225 +usb_keys=del.txt # opens Setup
 sim/ulx3s.sh tone +ms=135 +see_from=78 +hdmi +tone       # a 1 kHz tone over HDMI -> sound.raw
 ```
 
-`sim/tests/hostport.S` and `sim/tests/speaker.S` test the fast serial port and the PC speaker this way; their first lines say how.
+`sim/tests/hostport.S`, `sim/tests/speaker.S` and `sim/tests/opl.S` test the fast serial port, the PC speaker and the OPL3 this way; their
+first lines say how.
 
 ## Build
 

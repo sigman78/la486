@@ -22,8 +22,9 @@ Numbers are measured with yosys 0.72 and nextpnr 0.11 at speed grade 6 unless th
 1. **Keyboard drop-outs.** A USB keyboard on US2 sometimes disappears from the bus and is found again after replugging. The cause is
    not known. The host reports "nothing attached" and hardly any transmission errors, so the suspects are the contact, the 5 V on US2 and
    the keyboard's own firmware. The wires' levels and a count of the losses can be read at ports 204h-207h, and `dos/usblog.S` logs them.
-2. **PC speaker on the board.** It is mixed into the sound and passes in simulation; it has not been heard on the board yet.
-3. **Doom with music,** to finish step 4.
+2. **Louder music.** On the board, Wolf3D's OPL3 music is much quieter than its effects: 13 to 27 dB, measured in simulation with the FM
+   volume at maximum. `patches/0013` makes the OPL3 four times louder; it is still to be heard on the board.
+3. **Doom with music,** to finish step 4. Its effects play; its music was not heard before patch 0013.
 4. **Mouse:** a USB hub on US2, a second USB port on GPIO pins, or Bluetooth through the ESP32.
 
 ## Decisions

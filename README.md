@@ -22,8 +22,8 @@ A 486-class DOS PC for the [ULX3S](https://github.com/emard/ulx3s) board (Lattic
 
 It boots FreeDOS from the card and runs real-mode games and Turbo Pascal.
 
-**Known limits:** a USB keyboard sometimes drops out until it is replugged. There is no mouse yet. The PC speaker is tested only in
-simulation so far. Programs that need SVGA modes or an x87, such as Quake, do not run.
+**Known limits:** a USB keyboard sometimes drops out until it is replugged. There is no mouse yet. Programs that need SVGA modes or an
+x87, such as Quake, do not run. Open Cubic Player hangs in its x87 mixer: remove `devwMixF` from `wavetabledevices` in `CP.INI`.
 
 ## Quick start
 
