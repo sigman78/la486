@@ -1,0 +1,10 @@
+# upstream sources are cloned, not vendored: scripts/fetch_upstream.sh
+/third_party/
+# scratch space, tools, builds
+/tmp/
+/build/
+/.tools/
+/.venv/
+__pycache__/
+*.vcd
+*.fst
