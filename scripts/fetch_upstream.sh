@@ -1,5 +1,5 @@
 #!/bin/bash
-# Clone the upstream projects at the versions docs/feasibility.md was written against -> third_party/ (not in git)
+# Clone the upstream projects at the versions docs/plan.md was written against -> third_party/ (not in git)
 set -e
 cd "$(dirname "$0")/.." && mkdir -p third_party && cd third_party
 get() { [ -d "$2" ] || git clone -q "https://github.com/$1/$2.git"; git -C "$2" checkout -q "$3"; echo "$2 at $3"; }

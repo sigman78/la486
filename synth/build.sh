@@ -2,7 +2,7 @@
 # The bitstream for the ULX3S -> build/ulx3s/ulx3s_pc.bit. usage: [SEEDS="1 2 3"] [SYNTH="-abc9"] build.sh [synth|place|pack]
 #   synth   yosys -> net.json        place   nextpnr, all seeds at once -> pnr.N.log, r.N.json, N.config
 #   pack    the seed with the fastest PC clock that also reaches the other clocks -> the bitstream
-# KEEP=1: with the sources as they are. TAG=x: in build/ulx3sx. Without an argument: all of them. Loading it is not done here: README.md, "On the board".
+# KEEP=1: with the sources as they are. TAG=x: in build/ulx3sx. Without an argument: all of them. Loading it is not done here: README.md.
 set -e
 cd "$(dirname "$0")/.."; ROOT=$PWD; O=$ROOT/build/ulx3s$TAG; SRC=$ROOT/build/ulx3s; STEP=${1:-all}; mkdir -p $O; cd $O
 R=$SRC/rtl; I="-I$R/cpu/core3 -I$R/cpu/core2 -I$R/fpu3 -I$R/fpu"

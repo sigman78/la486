@@ -1,0 +1,112 @@
+# Development
+
+How to simulate, build and test la486. The [README](../README.md) has the short way to a running board.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `patches/` | the changes to open486, one patch a subject |
+| `rtl/top/` | the board's top level: clocks, resets, picture and sound |
+| `rtl/mem/line_port.sv` | the SDRAM adapter between open486's cache lines and the SDRAM controller |
+| `rtl/pccfpga/` | SDRAM controller, DVI output, PLLs and helpers from [pccfpga](https://github.com/sigman78/pccfpga) |
+| `rtl/test/` | small bitstreams that test picture and sound, or the USB port, alone |
+| `synth/` | the build script, the pin file, a check of the memories' contents |
+| `sim/` | the PC and the whole board in Verilator, models of SDRAM, monitor and USB devices, tests |
+| `dos/` | DOS programs: the receiver for `tools/send.py`, the keyboard port's logger, one that hides missing VESA modes |
+| `tools/` | programs for the computer at the other end of the USB cable |
+| `scripts/` | fetch open486, apply the patches, prepare its sources for yosys |
+| `experiments/ecp5_fit/` | the measurements behind the [plan](plan.md) |
+
+`third_party/`, `build/` and `tmp/` are made by the scripts and are not in git. `scripts/open486.sh` makes `build/open486`, a clone with one
+commit per patch; `scripts/open486.sh save` writes commits made there back to `patches/`.
+
+## Simulate the parts
+
+```bash
+sim/unit.sh             # the SDRAM adapter, random traffic
+sim/usb.sh              # the USB host against model keyboards and mice
+sim/usb_test.sh         # the USB recorder
+sim/hdmi.sh             # picture and sound over HDMI, decoded by a model monitor
+sim/dos_send.sh         # tools/send.py and its DOS half in an emulated PC (needs uv, for the CPU emulator unicorn);
+                        # it runs in real time, so not beside a build
+```
+
+## Simulate the PC
+
+Without the blocks that do not fit the chip; `FULL=1` before both scripts keeps them. One second of PC time takes 3 to 5 minutes.
+
+```bash
+sim/build.sh
+sim/run.sh nofpu                # the CPU without x87
+sim/run.sh memmap               # the memory map
+sim/run.sh disktest             # open486's BIOS disk test
+sim/freedos.sh FD13LITE.img     # FreeDOS to its prompt, with two typed commands
+sim/run.sh DISK.img 65,16,63 +capture_at=200000000     # any disk image, with a screenshot after 200 M clocks
+```
+
+Console text, log and screenshots go to `build/sim/run_NAME/`.
+
+## Simulate the board
+
+The bitstream's own sources, from the 25 MHz oscillator to the pins. A model monitor decodes the four HDMI pairs and compares the picture
+with what the PC sent.
+
+```bash
+sim/ulx3s.sh build
+sim/ulx3s.sh screen +ms=140 +see_from=74                 # the BIOS screen -> build/ulx3s/sim/run_screen/at_140.png
+printf '175 00 4c\n' > del.txt                           # Del on a USB keyboard: ms to wait, modifiers, HID key
+sim/ulx3s.sh usb +ms=260 +see_from=225 +usb_keys=del.txt # opens Setup
+sim/ulx3s.sh tone +ms=135 +see_from=78 +hdmi +tone       # a 1 kHz tone over HDMI -> sound.raw
+```
+
+`sim/tests/hostport.S` and `sim/tests/speaker.S` test the fast serial port and the PC speaker this way; their first lines say how.
+
+## Build
+
+```bash
+synth/build.sh          # yosys, then nextpnr with four seeds -> build/ulx3s/ulx3s_pc.bit
+```
+
+yosys takes 4 minutes, nextpnr from 20 minutes to more than an hour with 2 GB of memory per seed. `SEEDS="1 2"` runs fewer of them,
+`LIMIT=5400` gives them more seconds, and `synth`, `place` or `pack` as argument runs one stage.
+
+## Test the board
+
+| Command | What it does |
+|---|---|
+| `synth/video_test.sh` | a small bitstream with test pictures and tones |
+| `tools/video_test.py --edid` | shows what the monitor supports; `--mode 0` to `5` chooses a mode |
+| `synth/usb_test.sh` | a small bitstream with the USB host and a recorder |
+| `tools/usb_test.py --for 60` | prints every packet and every change of the USB wires |
+| `tools/console.py` | the terminal as the PC's keyboard, with the PC's debug output; Ctrl-] ends |
+| `tools/usblog.py` | prints what `USBLOG.COM` reports about the keyboard port while DOS runs |
+
+| LED | Meaning | Button or switch | Meaning |
+|---|---|---|---|
+| D0 | blinks: the PC's clock | FIRE1 | reset |
+| D1 | the SDRAM is ready | FIRE2 | while held: every I/O access on the serial port |
+| D2 | the CPU is at work | UP | the CPU's registers on the serial port |
+| D3 | text mode | DOWN | while held: a tone of 1 kHz |
+| D4 | 28 MHz pixels, otherwise 25 | switch 1 | off: 60 Hz; on: the VGA's own rates |
+| D5 | a byte came from the computer | switch 2 | off: DVI without sound; on: HDMI |
+| D6 | the PC is held in reset | | |
+| D7 | a PLL is not locked | | |
+
+## Files over the serial cable
+
+`tools/send.py` types a small loader into DOS (`--install`, once), which brings `RECV.COM` onto the disk. After that it copies files and
+folders, and reads each one back to compare it. With the fast port (`patches/0010`, I/O ports 208h and 209h) the line runs at 3 Mbit/s:
+1.8 MB took 12 seconds on the board, reading back included.
+Without it the bytes go the keyboard's way, at 0.8 KB a second.
+
+## Repeat the measurements
+
+```bash
+scripts/fetch_upstream.sh
+experiments/ecp5_fit/synth.sh core3_nofpu       # -> tmp/fit/core3_nofpu/stat.txt
+experiments/ecp5_fit/pnr.sh core3_nofpu 1 60    # seed 1, asking for 60 MHz
+python3 experiments/ecp5_fit/critpath.py tmp/fit/core3_nofpu/r1.json
+```
+
+`soc_la486` is the whole lean PC and `core3_la486` its CPU. The other names are early estimates with an empty x87, not working designs.

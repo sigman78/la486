@@ -1,0 +1,114 @@
+# Plan
+
+A 486-class DOS PC on the ULX3S (Lattice ECP5-85F, 32 MB SDRAM): picture, sound, keyboard, mouse, and DOS games.
+
+Numbers are measured with yosys 0.72 and nextpnr 0.11 at speed grade 6 unless they are marked *estimate*.
+
+## Status
+
+| Step | Done when | State |
+|---|---|---|
+| 1. The PC in simulation, as it will be built | the disk test passes and FreeDOS boots | done, 26 December 2026 |
+| 2. First light | the BIOS screen is on the monitor | done, 26 December 2026 |
+| 3. DOS from the SD card, USB keyboard | a real-mode game plays | done, 27 December 2026 |
+| 4. Sound over HDMI and on the jack | a protected-mode game plays with music | sound works on the board; the game is still to be tried |
+| 5. Mouse | it moves in a DOS program | open |
+| 6. Speed | 50 MHz | open, the PC runs at 37.5 MHz |
+| 7. Extras: floppy images, higher resolutions, network | | open |
+
+### Next
+
+1. **Keyboard drop-outs.** A USB keyboard on US2 sometimes disappears from the bus and is found again after replugging. The cause is
+   not known. The host reports "nothing attached" and hardly any transmission errors, so the suspects are the contact, the 5 V on US2 and
+   the keyboard's own firmware. The wires' levels and a count of the losses can be read at ports 204h-207h, and `dos/usblog.S` logs them.
+2. **PC speaker on the board.** It is mixed into the sound and passes in simulation; it has not been heard on the board yet.
+3. **Doom with music,** to finish step 4.
+4. **Mouse:** a USB hub on US2, a second USB port on GPIO pins, or Bluetooth through the ESP32.
+
+## Decisions
+
+### Start from open486
+
+| | [open486](https://github.com/open486/open486_fpga) | [z486](https://github.com/nand2mario/z486) with [z486_MiSTer](https://github.com/nand2mario/z486_MiSTer) |
+|---|---|---|
+| Upstream target | Artix-7 100T, 100 MHz | Cyclone V, 90 MHz |
+| CPU without x87 on the ECP5 | 47.4k cells, 42 to 45 MHz | 38.7k cells, 33 to 34 MHz |
+| Video memory | external RAM, about 10 block RAMs of buffers | 128 of the chip's 208 block RAMs |
+| Disk, keyboard, ROM loading | in the FPGA | by MiSTer's ARM processor |
+| BIOS | its own, built from source | images derived from Bochs |
+| License | Apache 2.0, small BSD parts | CPU Apache 2.0; the PC repository names none |
+
+open486 clocks about 30 % higher on this chip, leaves the block RAM free and needs no ARM. It is larger by 9k cells. z486's CPU inside
+open486's PC remains the fallback if logic runs out.
+
+### Leave out the x87 and what games do not need
+
+| Build | Cells of 83,640 | Block RAMs of 208 | Result |
+|---|---|---|---|
+| CPU without x87 | 47,403 (57 %) | 47 | 42 to 45 MHz |
+| CPU with x87 | 65,665 (79 %) | 58 | 39 MHz |
+| Whole PC with x87 | 100,998 (121 %) | 177 | does not fit |
+| Whole PC without x87 | 83,014 (99 %) | 131 | does not route |
+| Also without 2D accelerator, SVGA modes, CD menu, network and second USB port | 74,063 (89 %) | 118 | 40.7 to 44.9 MHz |
+| The current design with all board parts, sound and the fast serial port | 76,565 (91 %) | 164 | 44.8 MHz, runs on the board at 37.5 MHz |
+
+The x87 costs 18k cells. Programs that need it, such as Quake, do not run. `patches/0001` makes the PC an honest 486SX: x87 instructions do
+nothing, probes find no x87, and with `CR0.EM` set they fault for an emulator.
+
+VGA is enough for the games this is for, so the SVGA modes stay out; their scanout alone would cost about 1,900 cells. The VGA BIOS still
+reports them, and `NOVESA.COM` (`dos/novesa.S`) hides them from programs that would otherwise draw where nobody can see it.
+
+### One SDRAM for everything
+
+30 MB belong to the PC, 1.75 MB to the frame buffer and 256 KB to the VGA. `rtl/mem/line_port.sv` turns the cache's 128-bit lines into
+SDRAM bursts and crosses from the PC's clock to 100 MHz. A lone read of a line takes 0.34 µs on average in simulation.
+
+### HDMI at 60 Hz
+
+A VGA shows text and most games at 70 Hz, which many monitors refuse over HDMI. `patches/0008` makes every mode 60 Hz, with the picture
+centered in 480 lines. A switch on the board brings the original timing back.
+
+### A USB host for full speed
+
+open486's USB host knew only low-speed devices. Most keyboards are full speed and cannot change that, so `patches/0009` adds it.
+Hubs are not supported.
+
+### The ESP32 stays in reset
+
+It shares pins with the SD card. Later uses, in order of value: Bluetooth keyboard and mouse
+([blekbd](https://github.com/sigman78/blekbd) covers much of the HID side), the date from the network, disk images over WiFi.
+
+## Speed
+
+| | open486 at 100 MHz | Here at 40 MHz, *estimate* |
+|---|---|---|
+| TOPBENCH | 471 | 190; upstream puts a fast 486DX2-66 at 173 |
+| 3DBench 1.0c | 95.6 | 38 |
+| Doom, full detail | 50.4 fps | 20 fps |
+
+The left column is upstream's own; the right one is scaled with the clock. Nothing has been benchmarked on the ULX3S yet.
+
+The worst paths start at the output of a level 1 cache RAM, and more than half of their time is wiring. The first steps toward 50 MHz:
+
+- use the output registers of the cache RAMs, for one more pipeline step
+- make the CPU's memory unit smaller; it takes 19k of the CPU's 46k cells
+- hand a cache line over while its last words are still coming from the SDRAM, and keep a row open in each bank
+
+## Risks
+
+| Risk | What to do |
+|---|---|
+| The chip is 91 % full: routing takes from 20 minutes to more than an hour, and some seeds never finish | add blocks only when others shrink; last resort is z486's smaller CPU |
+| The clock stays below 40 MHz | still a playable 486; see [Speed](#speed) |
+| The CPU skips segment limit checks on data, as upstream documents | a few DOS extenders and Windows 95 may misbehave; upstream plans a fix |
+| Upstream moves fast | keep the changes few and separate in `patches/`, and merge often |
+| Block RAM on the ECP5 leaves a colliding read undefined | the simulation returns rubbish on such reads, and the tests still pass |
+
+## Lessons
+
+- yosys kept only the loop's values of a table that is filled by a loop and then from a file, so the PC had no settings.
+  `synth/check_roms.py` now compares the netlist's memories with their files.
+- nextpnr's `--placer-heap-timingweight 30` raised the lean PC from 37-39 MHz to 43-44 MHz.
+- DJGPP programs such as those made with Allegro need `CWSDPMI.EXE` and, without an x87, `EMU387.DXE`. `tools/make_card.py` puts both on
+  the PATH, with DOS/32A in the place of DOS/4GW.
+- The CPU has its own list of existing I/O ports (`oob_f` in `cpu_io.v`). A new port has to be added there, or reads never reach the bus.
