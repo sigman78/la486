@@ -10,7 +10,7 @@ PIN=$(awk '$3 == "open486_fpga" { print $4 }' scripts/fetch_upstream.sh | tail -
 G=(git -c user.name=la486 -c user.email=la486@localhost -c core.autocrlf=false)
 if [ "$1" = save ]; then
   [ -z "$(git -C $W status --porcelain --untracked-files=no)" ] || { echo "$W has changes that are not committed"; exit 1; }
-  rm -f patches/*.patch; git -C $W format-patch -q --zero-commit --no-signature -o $ROOT/patches $PIN; ls patches
+  rm -f patches/*.patch; git -C $W format-patch -q -N --zero-commit --no-signature -o $ROOT/patches $PIN; ls patches
   echo "$(cat patches/*.patch | sha256sum | cut -c1-16)-$PIN" > $W/.git/la486; exit
 fi
 STAMP=$(cat patches/*.patch 2>/dev/null | sha256sum | cut -c1-16)-$PIN

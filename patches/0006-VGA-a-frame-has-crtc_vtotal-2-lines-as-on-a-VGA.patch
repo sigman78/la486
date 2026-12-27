@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: la486 <la486@localhost>
 Date: Sat, 26 Dec 2026 21:45:14 -0800
-Subject: [PATCH 6/8] VGA: a frame has crtc_vtotal + 2 lines, as on a VGA
+Subject: [PATCH] VGA: a frame has crtc_vtotal + 2 lines, as on a VGA
 
 It had crtc_vtotal: 447 lines for text, 523 for 640x480. A digital monitor
 tells the modes apart by their line counts (449 and 525).

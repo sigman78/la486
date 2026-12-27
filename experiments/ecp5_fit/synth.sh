@@ -43,6 +43,9 @@ else
            fi
            if [ $N = soc_min ] || [ $N = soc_la486 ]; then       # and no 2D accelerator, SVGA modes, CD menu, second USB port (emptied, not removed)
              $ROOT/scripts/lean.sh $R
+             if grep -q USB_ONE_PORT $R/port/usb_ports.v; then D="$D -D USB_ONE_PORT"
+             else python3 -I $H/stubout.py $R/port/usbh_host.v usbh_host usbh_none; sed -i 's/^usbh_host h2 /usbh_none h2 /' $R/port/usb_ports.v
+               grep -q '^usbh_none h2 ' $R/port/usb_ports.v; fi
            fi ;;
   esac
   yosys -q -l $O/ports.log -p "read_verilog $D $I $F; hierarchy -top $T; proc; write_json $O/ports.json"

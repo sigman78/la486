@@ -12,6 +12,7 @@ R=$W/hw/rtl
 # without core 2 and the x87 units (fpu_decode stays: it knows the instructions' forms)
 SRC=$(sed 's/#.*//' $R/pc_soc.f | grep -v 'cpu_core2\|c3_fpu\.v\|fpu3/\|fpu/fpu\.v\|fpu_arith\|fpu_fpipe' | sed "s|[^ ]*hw/rtl|$R|")
 DEF="CORE3 SYS1CLK DDR1CLK NO_FPU L2_CACHE SCAN_BRAM BLT_BRAM UART_KBD NO_NE2000 LA486 RAM_COLLIDE $DEFINES"
+[ -n "$FULL" ] || DEF="$DEF USB_ONE_PORT"
 verilator --binary -j 16 -Wno-fatal -Wno-lint -Wno-style -Wno-USEBEFOREDECL --timing --threads ${THREADS:-4} -O3 -CFLAGS -O2 --assert \
   -I$R/cpu/core2 -I$R/cpu/core3 -I$R/fpu -I$R/fpu3 $(printf -- '+define+%s ' $DEF) --top-module tb_sysbios \
   -GCAPTURE=1 -GMAX_CYCLES=900000000 -GROM_HEX='"build/rom.hex"' -GCFG_HEX='"build/cfg.hex"' -GFRAME_FILE='"build/frame.ppm"' \

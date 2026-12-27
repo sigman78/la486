@@ -5,27 +5,28 @@
 // from the start, so that outputs of one PLL never drift apart.
 module pll_tap #(
     parameter bit  ENABLED = 0,
-    parameter real VCO     = 2.0,
     parameter int  DIV     = 1,
-    parameter real START   = 0.0
+    parameter real PHASE   = 0.0                        // in periods of the oscillator
 ) (
+    input  real  vco, zero,                             // the oscillator's period, and the moment its phase is 0. 0: not yet
     output logic clk
 );
     real rise;
     initial begin
         clk = 1'b0;
         if (ENABLED) begin
-            rise = START;
+            wait (zero != 0.0);
+            rise = zero + vco * PHASE;
             forever begin
                 #(rise - $realtime) clk = 1'b1;
-                #(rise + VCO * DIV / 2.0 - $realtime) clk = 1'b0;
-                rise = rise + VCO * DIV;
+                #(rise + vco * DIV / 2.0 - $realtime) clk = 1'b0;
+                rise = rise + vco * DIV;
             end
         end
     end
 endmodule
 
-// The input is the board's 25 MHz with its first rising edge at 20 ns. CLKFB is not looked at: the feedback output is the
+// The input's period is measured once. CLKFB is not looked at: the feedback output is the
 // one that FEEDBK_PATH names.
 /* verilator lint_off UNUSEDPARAM */
 module EHXPLLL #(
@@ -45,19 +46,22 @@ module EHXPLLL #(
     localparam bit  BY_OP  = FEEDBK_PATH == "CLKOP";
     localparam int  FB_DIV = BY_OP ? CLKOP_DIV : CLKOS_DIV;
     localparam real FB_AT  = BY_OP ? CLKOP_CPHASE + CLKOP_FPHASE / 8.0 : CLKOS_CPHASE + CLKOS_FPHASE / 8.0;
-    localparam real VCO    = 40.0 * CLKI_DIV / (CLKFB_DIV * FB_DIV);
-    localparam real ZERO   = 2020.0 - VCO * FB_AT;       // the feedback output rises with the input
+    real VCO = 0.0, ZERO = 0.0, first, period;
 
-    pll_tap #(.ENABLED(CLKOP_ENABLE  == "ENABLED"), .VCO(VCO), .DIV(CLKOP_DIV),  .START(ZERO + VCO * (CLKOP_CPHASE  + CLKOP_FPHASE  / 8.0))) op  (CLKOP);
-    pll_tap #(.ENABLED(CLKOS_ENABLE  == "ENABLED"), .VCO(VCO), .DIV(CLKOS_DIV),  .START(ZERO + VCO * (CLKOS_CPHASE  + CLKOS_FPHASE  / 8.0))) os  (CLKOS);
-    pll_tap #(.ENABLED(CLKOS2_ENABLE == "ENABLED"), .VCO(VCO), .DIV(CLKOS2_DIV), .START(ZERO + VCO * (CLKOS2_CPHASE + CLKOS2_FPHASE / 8.0))) os2 (CLKOS2);
-    pll_tap #(.ENABLED(CLKOS3_ENABLE == "ENABLED"), .VCO(VCO), .DIV(CLKOS3_DIV), .START(ZERO + VCO * (CLKOS3_CPHASE + CLKOS3_FPHASE / 8.0))) os3 (CLKOS3);
+    pll_tap #(.ENABLED(CLKOP_ENABLE  == "ENABLED"), .DIV(CLKOP_DIV), .PHASE(CLKOP_CPHASE  + CLKOP_FPHASE  / 8.0)) op (.vco(VCO), .zero(ZERO), .clk(CLKOP));
+    pll_tap #(.ENABLED(CLKOS_ENABLE  == "ENABLED"), .DIV(CLKOS_DIV), .PHASE(CLKOS_CPHASE  + CLKOS_FPHASE  / 8.0)) os (.vco(VCO), .zero(ZERO), .clk(CLKOS));
+    pll_tap #(.ENABLED(CLKOS2_ENABLE == "ENABLED"), .DIV(CLKOS2_DIV), .PHASE(CLKOS2_CPHASE + CLKOS2_FPHASE / 8.0)) os2 (.vco(VCO), .zero(ZERO), .clk(CLKOS2));
+    pll_tap #(.ENABLED(CLKOS3_ENABLE == "ENABLED"), .DIV(CLKOS3_DIV), .PHASE(CLKOS3_CPHASE + CLKOS3_FPHASE / 8.0)) os3 (.vco(VCO), .zero(ZERO), .clk(CLKOS3));
 
     initial begin
         LOCK = 1'b0;
         if (FEEDBK_PATH != "CLKOP" && FEEDBK_PATH != "CLKOS") $fatal(1, "EHXPLLL model: feedback path %s", FEEDBK_PATH);
+        @(posedge CLKI) first = $realtime;
+        @(posedge CLKI) period = $realtime - first;
+        VCO  = period * CLKI_DIV / (CLKFB_DIV * FB_DIV);
+        ZERO = first + 50.0 * period - VCO * FB_AT;      // the feedback output rises with the input
         if (VCO < 1.25 || VCO > 2.5)      $fatal(1, "%m: oscillator at %0.1f MHz", 1000.0 / VCO);
-        if (25.0 / CLKI_DIV < 10.0)       $fatal(1, "%m: phase detector below 10 MHz");
+        if (1000.0 / period / CLKI_DIV < 10.0)       $fatal(1, "%m: phase detector below 10 MHz");
         if (RST || STDBY)                 $fatal(1, "%m: held in reset");
         $display("[pll] %m: oscillator %0.3f MHz, outputs %0.3f %0.3f %0.3f %0.3f", 1000.0 / VCO, 1000.0 / VCO / CLKOP_DIV,
                  1000.0 / VCO / CLKOS_DIV, 1000.0 / VCO / CLKOS2_DIV, 1000.0 / VCO / CLKOS3_DIV);

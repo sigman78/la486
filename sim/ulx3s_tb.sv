@@ -4,6 +4,9 @@
 //   +ms=N         stop after N ms (default 1500)
 //   +see_from=N   the monitor is switched on at N ms (default 0; it costs speed)
 //   +keys=FILE    lines "<ms to wait> <byte, hex>": sent over the serial port
+//   +usb_keys=FILE  a keyboard on US2 (sim/usb_device.sv). Lines "<ms to wait> <modifiers> <HID key>", hex: pressed for 12 ms
+//   +sd_bin=FILE  a card with that content in the SD slot; without it the slot is empty
+//   +want=TEXT    the serial port has to say that
 //   +reset_at=N   FIRE1 is pressed at N ms, for half a millisecond
 //   +hz70         switch 1 is on: 70 Hz modes as a VGA sends them
 //   +every=N      a picture every N ms; one more at the end, and one when the format changes
@@ -18,10 +21,14 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
     logic [7:0]  led;
     logic [3:0]  gpdi_dp;
     logic        ftdi_txd = 1'b1, ftdi_rxd;
-    logic        sdram_clk, sdram_cke, sdram_csn, sdram_rasn, sdram_casn, sdram_wen, wifi_gpio0;
+    logic        sdram_clk, sdram_cke, sdram_csn, sdram_rasn, sdram_casn, sdram_wen, wifi_gpio0, wifi_en;
     logic [1:0]  sdram_ba, sdram_dqm;
     logic [12:0] sdram_a;
     wire  [15:0] sdram_d;
+
+    logic        sd_clk, usb_fpga_pu_dp, usb_fpga_pu_dn;
+    wire         sd_cmd, usb_fpga_bd_dp, usb_fpga_bd_dn;
+    wire  [3:0]  sd_d;
 
     ulx3s_pc #(.SOFT_RST_BITS(SOFT_RST_BITS)) board (.*);
 
@@ -47,9 +54,40 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
     // what a chip holds after power-on: anything
     initial for (int i = 0; i < 1 << 24; i++) sdram.mem[i] = 16'((i * 40503) >> 7) ^ 16'hA5C3;
 
+    // ---- the SD card ----------------------------------------------------------------------------------
+    string sd_name;
+    logic  card_in = 1'b0;
+    initial card_in = $value$plusargs("sd_bin=%s", sd_name) != 0;
+    pullup (sd_cmd); pullup (sd_d[0]); pullup (sd_d[1]); pullup (sd_d[2]); pullup (sd_d[3]);
+    // a card that gets no clock says nothing: an empty slot
+    sd_card_model #(.MEM_BYTES(64 << 20)) card (.sd_clk(sd_clk && card_in), .sd_cmd, .sd_dat(sd_d));
+
+    // ---- the keyboard on US2 ----------------------------------------------------------------------------
+    logic  kb_oe, kb_dp, kb_dm, kb_in = 1'b0;
+    string kb_name;
+    int    kb_file, kb_wait, kb_mods, kb_key;
+    wire   host_drives = board.pc.uports.h1.oe;
+    assign usb_fpga_bd_dp = host_drives ? 1'bz : kb_oe ? kb_dp : kb_in;
+    assign usb_fpga_bd_dn = host_drives ? 1'bz : kb_oe ? kb_dm : 1'b0;
+    usb_device keyboard (.dp(usb_fpga_bd_dp), .dm(usb_fpga_bd_dn), .oe(kb_oe), .dp_o(kb_dp), .dm_o(kb_dm), .attached(kb_in),
+                         .full(1'b1), .kind(1), .mps(64), .ppm(1500), .turn(35));
+    initial if ($value$plusargs("usb_keys=%s", kb_name)) begin
+        kb_file = $fopen(kb_name, "r");
+        if (kb_file == 0) $fatal(1, "no %s", kb_name);
+        #1.0e6 kb_in = 1'b1;
+        while ($fscanf(kb_file, "%d %h %h", kb_wait, kb_mods, kb_key) == 3) begin
+            #(kb_wait * 1.0e6) keyboard.reports.push_back({40'd0, 8'(kb_key), 8'd0, 8'(kb_mods)});
+            #12.0e6            keyboard.reports.push_back(64'd0);
+        end
+    end
+    always @(board.pc.usb_dev_type) $display("[usb] %0.3f ms: device type %0d", $realtime / 1.0e6, board.pc.usb_dev_type);
+
     // ---- the computer on the serial port ----------------------------------------------------------
     localparam real BIT = 1.0e9 / 115_200.0;
     int  console, heard = 0;
+    string said = "", want = "";
+    logic  found = 1'b0;
+    initial void'($value$plusargs("want=%s", want));
     byte unsigned c;
     initial console = $fopen("console.txt", "wb");
     always @(negedge ftdi_rxd) begin
@@ -57,6 +95,10 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
         for (int i = 0; i < 8; i++) begin c[i] = ftdi_rxd; #(BIT); end
         if (!ftdi_rxd) $display("[serial] %0.3f ms: no stop bit", $realtime / 1.0e6);
         $fwrite(console, "%c", c); $fflush(console); heard++;
+        said = {said, string'(c)}; if (said.len() > 400) said = said.substr(200, said.len() - 1);
+        if (want != "") for (int i = 0; i + want.len() <= said.len(); i++) if (said.substr(i, i + want.len() - 1) == want) begin
+            if (!found) $display("[tb] %0.3f ms: '%s' on the serial port", $realtime / 1.0e6, want); found = 1'b1;
+        end
     end
 
     string name;
@@ -124,7 +166,8 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
         $display("[tb] SDRAM model: %0d errors", errors);
         $display("[tb] monitor: %0d pictures, %0d as sent, %0d not (%0d of them later than two pictures after a switch), %0d broken symbols, %0d odd lines, %0d unsteady clocks",
                  monitor.frames, n_same, n_differ, differ_after_first, monitor.bad_symbols, monitor.odd_lines, monitor.unsteady);
-        if (errors == 0 && n_same > 0 && differ_after_first == 0) $display("[tb] RESULT: PASS"); else $display("[tb] RESULT: FAIL");
+        $display("[tb] USB: %0d keyboard reports sent, %0d complaints of the keyboard. Wanted text: %s", keyboard.sent, keyboard.errors, want == "" ? "none" : found ? "found" : "MISSING");
+        if (errors == 0 && keyboard.errors == 0 && (want == "" || found) && n_same > 0 && differ_after_first == 0) $display("[tb] RESULT: PASS"); else $display("[tb] RESULT: FAIL");
         $finish;
     end
 endmodule

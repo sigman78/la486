@@ -1,0 +1,687 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Sat, 26 Dec 2026 23:51:31 -0800
+Subject: [PATCH] USB host: full speed, and one port
+
+With usbclk at 48 MHz (CLK_MS 48000) a full-speed device is taken as well: 4
+clocks a bit, a SOF packet each millisecond, packets of up to 64 bytes, endpoint
+0's packet size from the device descriptor. A device's boot keyboard or mouse
+interface is found behind other HID interfaces too. At 12 MHz nothing changes.
+USB_ONE_PORT leaves the second port out.
+---
+ hw/rtl/port/usb_ports.v | 20 ++++++++--
+ hw/rtl/port/usbh_enum.v | 85 +++++++++++++++++++++++++----------------
+ hw/rtl/port/usbh_host.v | 34 ++++++++++-------
+ hw/rtl/port/usbh_line.v | 34 ++++++++---------
+ hw/rtl/port/usbh_xact.v | 56 ++++++++++++++++-----------
+ hw/rtl/top/pc_soc.v     |  3 +-
+ sim/usbh/tb_usbh_xact.v |  8 ++--
+ 7 files changed, 146 insertions(+), 94 deletions(-)
+
+diff --git a/hw/rtl/port/usb_ports.v b/hw/rtl/port/usb_ports.v
+index a99951b..4e71643 100644
+--- a/hw/rtl/port/usb_ports.v
++++ b/hw/rtl/port/usb_ports.v
+@@ -9,9 +9,12 @@
+ //     usb_keyboard / usb_mouse release held keys / buttons before another device's reports arrive.
+ //   - the keyboard LEDs go to both hosts; usbh_enum sends them only to a keyboard.
+ //   - gamepad bits are the OR of both ports (gameport.v, usb_keyboard's pad keys).
++// USB_ONE_PORT: a board with one port; the second stays without a device.
+ // Everything here runs on usbclk.
+-module usb_ports (
+-    input               usbclk,         // 12 MHz
++module usb_ports #(
++    parameter CLK_MS = 12000            // usbclk's clocks per ms: 12 MHz, or 48 MHz for full-speed devices too (usbh_host)
++)(
++    input               usbclk,
+     input               usbrst_n,       // synchronous to usbclk
+     inout               usb1_dp, usb1_dm,
+     inout               usb2_dp, usb2_dm,
+@@ -50,7 +53,7 @@ wire [7:0]  mod1, a1, b1, c1, d1, mb1, mx1, my1;
+ wire [7:0]  mod2, a2, b2, c2, d2, mb2, mx2, my2;
+ wire [11:0] g1, g2;
+ 
+-usbh_host h1 (
++usbh_host #(.CLK_MS(CLK_MS)) h1 (
+     .usbclk(usbclk), .usbrst_n(usbrst_n),
+     .usb_dm(usb1_dm), .usb_dp(usb1_dp), .kbd_leds(led_s2),
+     .typ(typ1), .report(rep1), .conerr(conerr1),
+@@ -59,10 +62,18 @@ usbh_host h1 (
+     .game_l(g1[11]), .game_r(g1[10]), .game_u(g1[9]), .game_d(g1[8]),
+     .game_a(g1[7]), .game_b(g1[6]), .game_x(g1[5]), .game_y(g1[4]),
+     .game_lb(g1[3]), .game_rb(g1[2]), .game_sel(g1[1]), .game_sta(g1[0]),
++`ifdef USB_ONE_PORT
++    .dbg_pc(dbg_diag), .dbg_connected(dbg_conn)             // the diagnostics are this port's
++);
++assign usb2_dp = 1'bz;
++assign usb2_dm = 1'bz;
++assign typ2 = 2'd0; assign rep2 = 1'b0; assign conerr2 = 1'b0; assign g2 = 12'd0;
++assign { mod2, a2, b2, c2, d2, mb2, mx2, my2 } = 64'd0;
++`else
+     .dbg_pc(), .dbg_connected()
+ );
+ 
+-usbh_host h2 (
++usbh_host #(.CLK_MS(CLK_MS)) h2 (
+     .usbclk(usbclk), .usbrst_n(usbrst_n),
+     .usb_dm(usb2_dm), .usb_dp(usb2_dp), .kbd_leds(led_s2),
+     .typ(typ2), .report(rep2), .conerr(conerr2),
+@@ -73,6 +84,7 @@ usbh_host h2 (
+     .game_lb(g2[3]), .game_rb(g2[2]), .game_sel(g2[1]), .game_sta(g2[0]),
+     .dbg_pc(dbg_diag), .dbg_connected(dbg_conn)
+ );
++`endif
+ 
+ assign pad = (typ1 == 2'd3 ? g1 : 12'd0) | (typ2 == 2'd3 ? g2 : 12'd0);
+ 
+diff --git a/hw/rtl/port/usbh_enum.v b/hw/rtl/port/usbh_enum.v
+index ed33c02..7ef4486 100644
+--- a/hw/rtl/port/usbh_enum.v
++++ b/hw/rtl/port/usbh_enum.v
+@@ -1,16 +1,17 @@
+ // Copyright 2026 Vayner Systems - Apache License 2.0 (see LICENSE / NOTICE)
+ //
+-// USB host device handling (one port, one low-speed HID device), on usbh_xact / usbh_line. Written from the
++// USB host device handling (one port, one HID device, low or full speed), on usbh_xact / usbh_line. Written from the
+ // USB 2.0 specification (ch. 9: device states, standard requests, descriptors; 7.1.7: reset, keep-alive,
+ // attach / detach) and HID 1.11 (class requests SET_IDLE / SET_PROTOCOL / SET_REPORT, boot devices).
+ //
+ // States (st, also in the diagnostics):
+-//   DET     nothing attached. D- pulled up for 100 ms: a low-speed device -> RST. D+ for 100 ms: full speed -> FS.
+-//   FS      a full-speed device: not supported (spec D1); waits for its detach.
++//   DET     nothing attached. D- pulled up for 100 ms: a low-speed device, D+: full speed (`fs`) -> RST.
++//   FS      a full-speed device and a clock too slow for it (CLK_MS < 48000): waits for its detach.
+ //   RST     bus reset: SE0 for 20 ms, then RWAIT: 20 ms of keep-alives.
+-//   DEV8    GET_DESCRIPTOR(device, 8) at address 0.     ADDR / AWAIT  SET_ADDRESS(1), 10 ms.
++//   DEV8    GET_DESCRIPTOR(device, 8) at address 0: endpoint 0's packet size (8 to 64 bytes at full speed).     ADDR / AWAIT  SET_ADDRESS(1), 10 ms.
+ //   CFG     GET_DESCRIPTOR(configuration, 255; the device sends its total length, ending with a short or empty
+-//           packet): the configuration value, the first HID interface (class 3), its first interrupt IN endpoint
++//           packet): the configuration value, the HID interface (class 3: the first
++//           boot keyboard or mouse, or else the first of any kind), its first interrupt IN endpoint
+ //           and bInterval, walked descriptor by descriptor as the packets arrive.
+ //   SETCFG  SET_CONFIGURATION.   PROTO / IDLE  boot devices: SET_PROTOCOL(boot), SET_IDLE(0); a failure is ignored.
+ //   RUN     IN on the endpoint every bInterval ms (at least 8); good reports go out on rep. A keyboard's LEDs are
+@@ -19,10 +20,11 @@
+ //   UNSUP   no usable HID interface (a hub, a full-speed-only device, another class): waits for its detach.
+ //   RETRY   a request failed (3 transmission errors, a STALL, 500 ms of NAKs): 500 ms, then RST.
+ // Detach: SE0 for more than 30 clocks (2.5 us) while we are not driving -> DET, from any state.
+-// Keep-alive: an EOP at each 1 ms frame start from RWAIT on (a low-speed device suspends after 3 ms without);
++// Keep-alive: at each 1 ms frame start from RWAIT on (a device suspends after 3 ms without) an EOP for a low-speed
++// device, a SOF packet with the frame's number for a full-speed one (some take their clock from it);
+ // transactions start only in the first ~85 % of a frame, so they never overlap it.
+ module usbh_enum #(
+-    parameter CLK_MS = 12000                    // clocks per ms (12 MHz)
++    parameter CLK_MS = 12000                    // clocks per ms: 12 MHz (low speed only) or 48 MHz
+ )(
+     input               clk,
+     input               rst,
+@@ -31,6 +33,7 @@ module usbh_enum #(
+     input               line_busy,              // usbh_line sending
+     output reg          eop_go,
+     output              reset_drv,
++    output reg          fs,                     // the attached device's speed
+     input       [2:0]   leds,                   // keyboard LEDs { scroll, caps, num } = HID LED report bits 2-0
+ 
+     output reg          x_go,
+@@ -44,7 +47,9 @@ module usbh_enum #(
+     input               x_done,
+     input       [2:0]   x_res,
+     input       [63:0]  x_rbuf,
+-    input       [3:0]   x_rlen,
++    input       [6:0]   x_rlen,
++    output      [5:0]   x_ridx,
++    input       [7:0]   x_rbyte,
+     input               x_rtog,
+     input               x_busy,
+ 
+@@ -56,7 +61,9 @@ module usbh_enum #(
+ );
+ 
+ localparam RES_ACK = 3'd0, RES_NAK = 3'd1, RES_STALL = 3'd2, RES_DATA = 3'd3, RES_TOUT = 3'd4, RES_ERR = 3'd5;
+-localparam K_SETUP = 2'd0, K_IN = 2'd1, K_OUT = 2'd2;
++localparam K_SETUP = 2'd0, K_IN = 2'd1, K_OUT = 2'd2, K_SOF = 2'd3;
++localparam [0:0] FS_OK = CLK_MS >= 48000;
++localparam [6:0] GONE = CLK_MS / 400;           // 2.5 us of SE0
+ localparam [4:0] S_DET = 5'd0, S_FS = 5'd1, S_RST = 5'd2, S_RWAIT = 5'd3, S_DEV8 = 5'd4, S_ADDR = 5'd5,
+                  S_AWAIT = 5'd6, S_CFG = 5'd8, S_SETCFG = 5'd9, S_PROTO = 5'd10, S_IDLE = 5'd11,
+                  S_RUN = 5'd12, S_LEDS = 5'd13, S_UNSUP = 5'd14, S_RETRY = 5'd15;
+@@ -67,11 +74,14 @@ reg [2:0]  cst;                 // control transfer stage
+ reg        xw;                  // a transaction is out, waiting for x_done
+ reg        nfr;                 // wait for the next frame before the next transaction (after a NAK)
+ reg [1:0]  tries;
+-reg [2:0]  pidx;                // C_PARSE: byte of x_rbuf
++reg [5:0]  pidx;                // C_PARSE: the packet's byte
++reg [6:0]  mps0;                // endpoint 0's packet size
+ reg [9:0]  ms;                  // ms in this state (saturates)
+-reg [13:0] fcnt;
++reg [15:0] fcnt;
++reg [10:0] frame;               // full speed: the frame's number
++reg        sofw;                // a SOF is out: its x_done is not an answer
+ reg        ka_pend;
+-reg [5:0]  se0n;
++reg [6:0]  se0n;
+ reg [2:0]  lres;
+ reg [5:0]  nerr;
+ // descriptor results
+@@ -102,13 +112,13 @@ assign attached  = st != S_DET;
+ assign err       = st == S_UNSUP || st == S_RETRY || st == S_FS;
+ assign diag      = { st, lres, nerr };
+ assign reset_drv = st == S_RST;
+-assign x_addr    = (st == S_DEV8 || st == S_ADDR) ? 7'd0 : 7'd1;
++assign x_addr    = sofw ? frame[6:0] : (st == S_DEV8 || st == S_ADDR) ? 7'd0 : 7'd1;
+ 
+ wire ls_j  = line == 2'b01;     // low-speed idle (D- pulled up)
+ wire fs_j  = line == 2'b10;
+ wire se0   = line == 2'b00;
+ wire tick  = fcnt == CLK_MS - 1;
+-wire slot  = fcnt < CLK_MS - CLK_MS / 7 && !ka_pend && !eop_go && !x_busy && !line_busy;
++wire slot  = fcnt < CLK_MS - CLK_MS / 7 && !ka_pend && !sofw && !eop_go && !x_busy && !line_busy;
+ wire ctl_st = st == S_DEV8 || st == S_ADDR || st == S_CFG || st == S_SETCFG || st == S_PROTO ||
+               st == S_IDLE || st == S_LEDS;
+ 
+@@ -144,8 +154,12 @@ assign x_obyte = cst == C_OUT ? { 5'd0, led_cur } : sb;
+ wire       din  = st == S_DEV8 || st == S_CFG;             // an IN data stage
+ wire       dout = st == S_LEDS;
+ 
+-// descriptor walk: one byte of x_rbuf per clock
+-wire [7:0] pb   = x_rbuf[8 * pidx +: 8];
++// descriptor walk: one byte of the packet per clock
++assign     x_ridx = pidx;
++wire [7:0] pb   = x_rbyte;
++wire       pb_boot = pb == 8'd1 || pb == 8'd2;             // an interface's protocol: keyboard, mouse
++// this interface, which has just told its protocol, is the one to use: the first HID one, or a boot device after others
++wire       take = cls3_t && (!hid_ok || (sub_t == 2'd1 && pb_boot && !(sub == 2'd1 && proto != 2'd0)));
+ 
+ task go_st(input [4:0] s); begin st <= s; ms <= 10'd0; cst <= C_SETUP; tries <= 2'd0; xw <= 1'b0; nfr <= 1'b0; end endtask
+ task xgo(input [1:0] kd, input [3:0] ep, input tg, input [3:0] ol);
+@@ -171,31 +185,37 @@ endtask
+ always @(posedge clk) begin
+     x_go <= 1'b0; eop_go <= 1'b0; rep <= 1'b0;
+     if (rst) begin
+-        st <= S_DET; ms <= 10'd0; fcnt <= 14'd0; ka_pend <= 1'b0; se0n <= 6'd0; typ <= 2'd0; xw <= 1'b0;
++        st <= S_DET; ms <= 10'd0; fcnt <= 16'd0; ka_pend <= 1'b0; se0n <= 7'd0; fs <= 1'b0; sofw <= 1'b0; frame <= 11'd0; mps0 <= 7'd8; typ <= 2'd0; xw <= 1'b0;
+         lres <= 3'd0; nerr <= 6'd0; cst <= C_SETUP;
+     end else begin
+         // ---- frame timer, keep-alive
+-        fcnt <= tick ? 14'd0 : fcnt + 14'd1;
++        fcnt <= tick ? 16'd0 : fcnt + 16'd1;
++        if (tick) frame <= frame + 11'd1;
+         if (tick && ms != 10'h3FF) ms <= ms + 10'd1;
+         if (tick && st >= S_RWAIT && st != S_UNSUP && st != S_RETRY) ka_pend <= 1'b1;
+-        if (ka_pend && !x_busy && !line_busy && !eop_go) begin ka_pend <= 1'b0; eop_go <= 1'b1; end
++        if (ka_pend && !x_busy && !x_go && !line_busy && !eop_go) begin
++            ka_pend <= 1'b0;
++            if (fs) begin x_go <= 1'b1; x_kind <= K_SOF; x_endp <= frame[10:7]; sofw <= 1'b1; end
++            else eop_go <= 1'b1;
++        end
+         if (tick) nfr <= 1'b0;                  // after a NAK: the next try in the next frame
+ 
+         // ---- detach: SE0 while we are not driving
+-        se0n <= (se0 && !oe && !line_busy) ? (se0n == 6'd63 ? se0n : se0n + 6'd1) : 6'd0;
++        se0n <= (se0 && !oe && !line_busy) ? (se0n == 7'd127 ? se0n : se0n + 7'd1) : 7'd0;
+ 
+-        if (x_done) begin
++        if (x_done && sofw) sofw <= 1'b0;
++        else if (x_done) begin
+             xw <= 1'b0; lres <= x_res;
+             if (x_res == RES_TOUT || x_res == RES_ERR) nerr <= nerr + 6'd1;
+         end
+ 
+-        if (st != S_DET && st != S_RST && se0n == 6'd30) begin
++        if (st != S_DET && st != S_RST && se0n == GONE) begin
+             go_st(S_DET); typ <= 2'd0; ka_pend <= 1'b0;
+         end else case (st)
+         S_DET: begin
+             typ <= 2'd0;
+             if (!ls_j && !fs_j) ms <= 10'd0;
+-            if (ms == 10'd100) go_st(ls_j ? S_RST : S_FS);
++            if (ms == 10'd100) begin fs <= fs_j && FS_OK; go_st(ls_j || FS_OK ? S_RST : S_FS); end
+         end
+         S_FS, S_UNSUP: ;
+         S_RST:   begin typ <= 2'd0; if (ms == 10'd20) go_st(S_RWAIT); end
+@@ -220,10 +240,11 @@ always @(posedge clk) begin
+         endcase
+ 
+         // ---- control transfers (DEV8 .. IDLE, LEDS)
+-        if (ctl_st && se0n != 6'd30) begin
++        if (ctl_st && se0n != GONE) begin
+             if (ms == 10'd500) ctl_end(1'b0);          // 500 ms: give up
+             else if (cst == C_PARSE) begin
+-                // CFG: the descriptor walk (DEV8's bytes are not needed)
++                if (st == S_DEV8 && pidx == 6'd7) mps0 <= (fs && pb[7:0] <= 8'd64 && pb[7:3] != 5'd0) ? pb[6:0] : 7'd8;
++                // CFG: the descriptor walk
+                 if (st == S_CFG) begin
+                     if (left == 8'd0) begin                 // a descriptor's first byte: its length
+                         left <= (pb == 8'd0) ? 8'd0 : pb - 8'd1; rel <= 4'd1; d_if <= 1'b0; d_ep <= 1'b0; d_cfg <= 1'b0;
+@@ -236,8 +257,8 @@ always @(posedge clk) begin
+                             if (rel == 4'd5) cls3_t <= pb == 8'h03;
+                             if (rel == 4'd6) sub_t <= pb == 8'd0 ? 2'd0 : pb == 8'd1 ? 2'd1 : 2'd2;
+                             if (rel == 4'd7) begin
+-                                in_hid <= !hid_ok && cls3_t;
+-                                if (!hid_ok && cls3_t) begin hid_ok <= 1'b1; ifn <= if_t; sub <= sub_t; proto <= (pb == 8'd1 || pb == 8'd2) ? pb[1:0] : 2'd0; end
++                                in_hid <= take;
++                                if (take) begin hid_ok <= 1'b1; ep_ok <= 1'b0; ifn <= if_t; sub <= sub_t; proto <= pb_boot ? pb[1:0] : 2'd0; end
+                             end
+                         end
+                         if (d_ep) begin
+@@ -249,9 +270,9 @@ always @(posedge clk) begin
+                         end
+                     end
+                 end
+-                pidx <= pidx + 3'd1;
+-                if ({ 1'b0, pidx } + 4'd1 >= x_rlen) begin
+-                    cst <= (x_rlen < 4'd8 || st == S_DEV8) ? C_SOUT : C_IN;     // a short packet ends the data
++                pidx <= pidx + 6'd1;
++                if ({ 1'b0, pidx } + 7'd1 >= x_rlen) begin
++                    cst <= (x_rlen < mps0 || st == S_DEV8) ? C_SOUT : C_IN;     // a short packet ends the data
+                     x_tog <= ~x_tog;
+                 end
+             end else if (xw && x_done) begin
+@@ -267,8 +288,8 @@ always @(posedge clk) begin
+                 end
+                 C_IN: if (x_res == RES_DATA && x_rtog == x_tog) begin
+                     tries <= 2'd0;
+-                    if (x_rlen == 4'd0) begin cst <= C_SOUT; x_tog <= ~x_tog; end
+-                    else begin cst <= C_PARSE; pidx <= 3'd0; end
++                    if (x_rlen == 7'd0) begin cst <= C_SOUT; x_tog <= ~x_tog; end
++                    else begin cst <= C_PARSE; pidx <= 6'd0; end
+                 end
+                 C_OUT:  if (x_res == RES_ACK) begin tries <= 2'd0; cst <= C_SIN; x_tog <= 1'b1; end
+                 C_SIN:  if (x_res == RES_DATA) ctl_end(1'b1);
+diff --git a/hw/rtl/port/usbh_host.v b/hw/rtl/port/usbh_host.v
+index 6e52fa0..9c2716d 100644
+--- a/hw/rtl/port/usbh_host.v
++++ b/hw/rtl/port/usbh_host.v
+@@ -1,6 +1,6 @@
+ // Copyright 2026 Vayner Systems - Apache License 2.0 (see LICENSE / NOTICE)
+ //
+-// USB HID host for one port: one low-speed keyboard, mouse or gamepad. Our own design (spec:
++// USB HID host for one port: one keyboard, mouse or gamepad. Our own design (spec:
+ // core3-work/runs/usbhost_spec.md):
+ //   usbh_line (wire) -> usbh_xact (packets, transactions) -> usbh_enum (enumeration, polling, LEDs) -> the report
+ //   decode here. Only error-free reports with the expected DATA0 / DATA1 toggle get here.
+@@ -13,16 +13,19 @@
+ //             byte 0 bits 1-0 = 2: not a pad report (a DualShock 2 adapter's other report): ignored
+ //             left / right: byte 3 bits 7-6 = 00 / 11, else byte 0 = 00h / FFh; up / down the same from bytes 4 / 1
+ //             byte 5 bits 4-7: X A B Y; byte 6 bit 4 Select, bit 5 Start, bit 0 L, bit 1 R
++// Clock: 12 MHz (CLK_MS 12000) for low-speed devices only, 48 MHz (48000) for low and full speed, exact to 0.05 %.
+ // report pulses once per accepted report (any type).
+-module usbh_host (
+-    input               usbclk,                 // 12 MHz
++module usbh_host #(
++    parameter CLK_MS = 12000                    // clocks per ms
++)(
++    input               usbclk,
+     input               usbrst_n,               // synchronous to usbclk
+     inout               usb_dm, usb_dp,
+     input       [2:0]   kbd_leds,               // { scroll, caps, num } (usbclk domain)
+ 
+     output      [1:0]   typ,                    // 0 none, 1 keyboard, 2 mouse, 3 gamepad
+     output reg          report,
+-    output              conerr,                 // not usable: full speed, unsupported device, failed requests
++    output              conerr,                 // not usable: full speed at 12 MHz, unsupported device, failed requests
+ 
+     output      [7:0]   key_modifiers,          // valid with report (see above)
+     output      [7:0]   key1, key2, key3, key4,
+@@ -47,8 +50,10 @@ wire [7:0] tx_data;
+ wire       rx_active, rx_byte, rx_eop, rx_err, rx_crc_ok, tx_crc;
+ wire [7:0] rx_data;
+ wire [1:0] line;
+-usbh_line #(.FS(0), .CPB(8)) uline (
+-    .clk(usbclk), .rst(rst), .dp_i(usb_dp), .dm_i(usb_dm), .dp_o(dp_o), .dm_o(dm_o), .oe(oe),
++wire       fs;
++wire [5:0] cpb = CLK_MS >= 48000 ? (fs ? 6'd4 : 6'd32) : 6'd8;
++usbh_line uline (
++    .clk(usbclk), .rst(rst), .fs(fs), .cpb(cpb), .dp_i(usb_dp), .dm_i(usb_dm), .dp_o(dp_o), .dm_o(dm_o), .oe(oe),
+     .tx_go(tx_go), .tx_data(tx_data), .tx_end(tx_end), .tx_crc(tx_crc), .tx_take(tx_take), .tx_busy(tx_busy),
+     .eop_go(eop_go), .reset_drv(reset_drv),
+     .rx_active(rx_active), .rx_byte(rx_byte), .rx_data(rx_data), .rx_eop(rx_eop), .rx_err(rx_err), .rx_crc_ok(rx_crc_ok), .line(line));
+@@ -56,19 +61,22 @@ usbh_line #(.FS(0), .CPB(8)) uline (
+ wire        x_go, x_tog, x_done, x_rtog, x_busy;
+ wire [1:0]  x_kind;
+ wire [6:0]  x_addr;
+-wire [3:0]  x_endp, x_olen, x_rlen;
++wire [3:0]  x_endp, x_olen;
++wire [6:0]  x_rlen;
++wire [5:0]  x_ridx;
++wire [7:0]  x_rbyte;
+ wire [2:0]  x_oidx, x_res;
+ wire [7:0]  x_obyte;
+ wire [63:0] x_rbuf;
+-usbh_xact #(.CPB(8)) uxact (
+-    .clk(usbclk), .rst(rst), .go(x_go), .kind(x_kind), .addr(x_addr), .endp(x_endp), .tog(x_tog), .olen(x_olen),
++usbh_xact uxact (
++    .clk(usbclk), .rst(rst), .fs(fs), .cpb(cpb), .ridx(x_ridx), .rbyte(x_rbyte), .go(x_go), .kind(x_kind), .addr(x_addr), .endp(x_endp), .tog(x_tog), .olen(x_olen),
+     .oidx(x_oidx), .obyte(x_obyte), .done(x_done), .res(x_res), .rbuf(x_rbuf), .rlen(x_rlen), .rtog(x_rtog),
+     .busy(x_busy), .tx_go(tx_go), .tx_data(tx_data), .tx_end(tx_end), .tx_crc(tx_crc), .tx_take(tx_take), .tx_busy(tx_busy),
+     .rx_active(rx_active), .rx_byte(rx_byte), .rx_data(rx_data), .rx_eop(rx_eop), .rx_err(rx_err), .rx_crc_ok(rx_crc_ok));
+ 
+ wire rep;
+-usbh_enum #(.CLK_MS(12000)) uenum (
+-    .clk(usbclk), .rst(rst), .line(line), .oe(oe), .line_busy(tx_busy), .eop_go(eop_go), .reset_drv(reset_drv),
++usbh_enum #(.CLK_MS(CLK_MS)) uenum (
++    .clk(usbclk), .rst(rst), .fs(fs), .x_ridx(x_ridx), .x_rbyte(x_rbyte), .line(line), .oe(oe), .line_busy(tx_busy), .eop_go(eop_go), .reset_drv(reset_drv),
+     .leds(kbd_leds),
+     .x_go(x_go), .x_kind(x_kind), .x_addr(x_addr), .x_endp(x_endp), .x_tog(x_tog), .x_olen(x_olen),
+     .x_oidx(x_oidx), .x_obyte(x_obyte), .x_done(x_done), .x_res(x_res), .x_rbuf(x_rbuf), .x_rlen(x_rlen),
+@@ -83,10 +91,10 @@ assign key1 = b2; assign key2 = b3; assign key3 = b4; assign key4 = b5;
+ assign mouse_btn = b0; assign mouse_dx = b1; assign mouse_dy = b2;
+ 
+ always @(posedge usbclk) begin
+-    report <= rep && (typ == 2'd1 ? x_rlen >= 4'd6 : typ == 2'd2 ? x_rlen >= 4'd3 : typ == 2'd3);
++    report <= rep && (typ == 2'd1 ? x_rlen >= 7'd6 : typ == 2'd2 ? x_rlen >= 7'd3 : typ == 2'd3);
+     if (rst) begin
+         { game_l, game_r, game_u, game_d, game_a, game_b, game_x, game_y, game_sel, game_sta, game_lb, game_rb } <= 12'd0;
+-    end else if (rep && typ == 2'd3 && x_rlen == 4'd8 && b0[1:0] != 2'b10) begin
++    end else if (rep && typ == 2'd3 && x_rlen == 7'd8 && b0[1:0] != 2'b10) begin
+         game_l <= b3[7:6] == 2'b00 || (b3[7:6] != 2'b11 && b0 == 8'h00);
+         game_r <= b3[7:6] == 2'b11 || (b3[7:6] != 2'b00 && b0 == 8'hFF);
+         game_u <= b4[7:6] == 2'b00 || (b4[7:6] != 2'b11 && b1 == 8'h00);
+diff --git a/hw/rtl/port/usbh_line.v b/hw/rtl/port/usbh_line.v
+index 65acc5e..407d200 100644
+--- a/hw/rtl/port/usbh_line.v
++++ b/hw/rtl/port/usbh_line.v
+@@ -3,8 +3,8 @@
+ // USB host line layer (one port): bytes in and out of the wire.
+ // Written from the USB 2.0 specification, chapter 7.1 (signalling): NRZI, bit stuffing, SYNC, EOP, reset.
+ //
+-// Low speed (FS = 0): 1.5 Mbit/s with clk at 12 MHz, CPB = 8 clocks per bit; J = (D+ 0, D- 1), K = (1, 0).
+-// FS = 1 swaps J / K for a later full-speed variant (spec usbhost_spec.md, step S6); CPB is then 4 at 48 MHz.
++// Low speed (fs = 0): 1.5 Mbit/s; J = (D+ 0, D- 1), K = (1, 0). Full speed (fs = 1): 12 Mbit/s, J and K swapped.
++// cpb = the clocks per bit: 8 for low speed with clk at 12 MHz; 32 and 4 for low and full speed at 48 MHz (usbh_host).
+ //
+ // Transmit: tx_go starts a packet: SYNC, then bytes from tx_data (taken with a tx_take pulse at each byte start;
+ // tx_end = no more bytes; with tx_crc, the CRC16 of the bytes after the PID follows), bit stuffing after six 1s (also after the last bit), EOP: two bits SE0 and one bit J,
+@@ -18,12 +18,11 @@
+ // PID is right (a data packet's own CRC included).
+ // CRC16 (x^16 + x^15 + x^2 + 1, preset 1s, sent inverted, LSB first) is computed bit-serially here, in one
+ // register for both directions (never at the same time).
+-module usbh_line #(
+-    parameter FS  = 0,
+-    parameter CPB = 8
+-)(
++module usbh_line (
+     input               clk,
+     input               rst,
++    input               fs,             // constant while anything is on the wire
++    input       [5:0]   cpb,            // 4, 8 or 32
+     input               dp_i, dm_i,
+     output reg          dp_o, dm_o,
+     output reg          oe,
+@@ -47,8 +46,9 @@ module usbh_line #(
+     output      [1:0]   line            // synchronised { D+, D- }
+ );
+ 
+-localparam DW = $clog2(CPB);
+-localparam [0:0] FSB = FS;
++localparam DW = 5;
++wire [DW-1:0] c_last = cpb - 6'd1;              // a bit's last clock, and the one before its middle
++wire [DW-1:0] c_mid  = cpb[5:1] - 5'd1;
+ 
+ // ---------------------------------------------------------------- line in
+ reg [1:0] dp_s, dm_s;
+@@ -56,8 +56,8 @@ always @(posedge clk) begin dp_s <= { dp_s[0], dp_i }; dm_s <= { dm_s[0], dm_i }
+ wire dp = dp_s[1], dm = dm_s[1];
+ assign line = { dp, dm };
+ wire se0 = !dp && !dm;
+-wire kst = FS ? (!dp && dm) : (dp && !dm);     // the line shows K
+-wire jst = FS ? (dp && !dm) : (!dp && dm);     // J
++wire kst = fs ? (!dp && dm) : (dp && !dm);     // the line shows K
++wire jst = fs ? (dp && !dm) : (!dp && dm);     // J
+ 
+ // ---------------------------------------------------------------- transmit
+ localparam T_IDLE = 2'd0, T_BITS = 2'd1, T_SE0 = 2'd2, T_J = 2'd3;
+@@ -74,7 +74,7 @@ reg          tcrc_en;
+ reg [15:0]   crc;               // CRC16, transmit or receive
+ // (the CRC register is updated in its own block below, from both sides)
+ assign tx_busy = ts != T_IDLE;
+-wire tstep = tdiv == CPB - 1;
++wire tstep = tdiv == c_last;
+ 
+ // ---------------------------------------------------------------- receive state (used by the CRC below)
+ localparam R_IDLE = 2'd0, R_SYNC = 2'd1, R_DATA = 2'd2, R_WAITJ = 2'd3;
+@@ -89,7 +89,7 @@ reg          rbad;
+ reg          rdat;              // past the PID: bits go into the CRC
+ assign rx_crc_ok = crc == 16'hB001;
+ wire         rchg  = (kst || jst) && (kst != rk_last);
+-wire         rsamp = rdiv == CPB / 2 - 1;
++wire         rsamp = rdiv == c_mid;
+ 
+ // ---------------------------------------------------------------- CRC16 (one register, both directions)
+ wire c_init = (!rst && !reset_drv && ts == T_IDLE && tx_go) || (!rst && !oe && rs == R_IDLE && kst);
+@@ -113,16 +113,16 @@ always @(posedge clk) begin
+                 // SYNC is 80h (LSB first: seven 0s, a 1); its first bit (0) is a change from J to K: driven now
+                 ts <= T_BITS; tsh <= 8'h40; tbit <= 3'd1; tones <= 3'd0; thave <= 1'b1;
+                 tph <= 3'd0; tcrc_en <= tx_crc;
+-                tk <= 1'b1; oe <= 1'b1; { dp_o, dm_o } <= FSB ? 2'b01 : 2'b10;
++                tk <= 1'b1; oe <= 1'b1; { dp_o, dm_o } <= fs ? 2'b01 : 2'b10;
+             end else if (eop_go) begin
+                 ts <= T_SE0; teop <= 1'b0; oe <= 1'b1; dp_o <= 1'b0; dm_o <= 1'b0;
+             end
+         end
+         T_BITS: if (tstep) begin
+             if (tones == 3'd6) begin                    // stuff bit: a change, no data
+-                tk <= ~tk; { dp_o, dm_o } <= (~tk ^ FSB) ? 2'b10 : 2'b01; tones <= 3'd0;
++                tk <= ~tk; { dp_o, dm_o } <= (~tk ^ fs) ? 2'b10 : 2'b01; tones <= 3'd0;
+             end else if (thave) begin
+-                if (!tsh[0]) begin tk <= ~tk; { dp_o, dm_o } <= (~tk ^ FSB) ? 2'b10 : 2'b01; tones <= 3'd0; end
++                if (!tsh[0]) begin tk <= ~tk; { dp_o, dm_o } <= (~tk ^ fs) ? 2'b10 : 2'b01; tones <= 3'd0; end
+                 else tones <= tones + 3'd1;
+                 tsh  <= { 1'b0, tsh[7:1] };
+                 tbit <= tbit + 3'd1;
+@@ -138,7 +138,7 @@ always @(posedge clk) begin
+         end
+         T_SE0: if (tstep) begin
+             teop <= 1'b1;
+-            if (teop) begin ts <= T_J; { dp_o, dm_o } <= FSB ? 2'b10 : 2'b01; end
++            if (teop) begin ts <= T_J; { dp_o, dm_o } <= fs ? 2'b10 : 2'b01; end
+         end
+         T_J: if (tstep) begin ts <= T_IDLE; oe <= 1'b0; end
+         endcase
+@@ -152,7 +152,7 @@ always @(posedge clk) begin
+     if (rst || oe) begin
+         rs <= R_IDLE; rx_active <= 1'b0; rk_last <= 1'b0;
+     end else begin
+-        rdiv <= (rchg || rdiv == CPB - 1) ? {DW{1'b0}} : rdiv + 1'b1;
++        rdiv <= (rchg || rdiv == c_last) ? {DW{1'b0}} : rdiv + 1'b1;
+         case (rs)
+         R_IDLE: if (kst) begin
+             rs <= R_SYNC; rx_active <= 1'b1;
+diff --git a/hw/rtl/port/usbh_xact.v b/hw/rtl/port/usbh_xact.v
+index d03d080..56e32a3 100644
+--- a/hw/rtl/port/usbh_xact.v
++++ b/hw/rtl/port/usbh_xact.v
+@@ -8,20 +8,24 @@
+ //                device's handshake: res ACK / NAK / STALL.
+ //   IN:          token, then the device's DATA0 / DATA1 (res DATA: rbuf / rlen / rtog, answered with ACK) or its
+ //                NAK / STALL.
++//   SOF:         a full-speed frame's start: the token with { endp, addr } as the frame number, no answer: res ACK.
+ //   No answer within TOUT bit times: res TOUT. A received packet with a PID that is not expected, a bad CRC16,
+-//   a stuff / SYNC / bit-count error, more than 8 data bytes, or a PID that does not fit: res ERR (not ACKed).
++//   a stuff / SYNC / bit-count error, more data bytes than the speed allows (8 or 64), or a PID that does not fit:
++//   res ERR (not ACKed).
++// The data of an IN: the first 8 bytes in rbuf, all of them (up to 64) at ridx / rbyte until the next IN's data.
+ // done pulses with res; the caller retries. A DATA packet is ACKed even if its toggle is not the one the caller
+ // expects (rtog tells: a repeat after a lost ACK) - the caller drops it.
+ // CRC16 is done in usbh_line (tx_crc appends it, rx_crc_ok checks it); the token's CRC5 is made here.
+ module usbh_xact #(
+-    parameter CPB  = 8,
+     parameter TOUT = 24                         // bit times from the end of our packet to the device's SYNC
+ )(
+     input               clk,
+     input               rst,
++    input               fs,
++    input       [5:0]   cpb,                    // clocks per bit (usbh_line)
+ 
+     input               go,
+-    input       [1:0]   kind,                   // 0 SETUP, 1 IN, 2 OUT
++    input       [1:0]   kind,                   // 0 SETUP, 1 IN, 2 OUT, 3 SOF
+     input       [6:0]   addr,
+     input       [3:0]   endp,
+     input               tog,                    // OUT: DATA1
+@@ -31,7 +35,9 @@ module usbh_xact #(
+     output reg          done,
+     output reg  [2:0]   res,
+     output reg  [63:0]  rbuf,                   // IN data: byte i in [8i+7:8i]
+-    output reg  [3:0]   rlen,
++    output reg  [6:0]   rlen,
++    input       [5:0]   ridx,
++    output      [7:0]   rbyte,
+     output reg          rtog,
+     output              busy,
+ 
+@@ -49,10 +55,10 @@ module usbh_xact #(
+     input               rx_crc_ok
+ );
+ 
+-localparam K_SETUP = 2'd0, K_IN = 2'd1, K_OUT = 2'd2;
++localparam K_SETUP = 2'd0, K_IN = 2'd1, K_OUT = 2'd2, K_SOF = 2'd3;
+ localparam RES_ACK = 3'd0, RES_NAK = 3'd1, RES_STALL = 3'd2, RES_DATA = 3'd3, RES_TOUT = 3'd4, RES_ERR = 3'd5;
+ localparam [7:0] P_OUT = 8'hE1, P_IN = 8'h69, P_SETUP = 8'h2D, P_DATA0 = 8'hC3, P_DATA1 = 8'h4B,
+-                 P_ACK = 8'hD2, P_NAK = 8'h5A, P_STALL = 8'h1E;
++                 P_ACK = 8'hD2, P_NAK = 8'h5A, P_STALL = 8'h1E, P_SOF = 8'hA5;
+ 
+ // ---------------------------------------------------------------- CRCs
+ // CRC5 of a token's 11 bits (address, then endpoint, LSB first): x^5 + x^2 + 1, preset 1s, sent inverted, its
+@@ -76,30 +82,33 @@ reg        t;
+ reg [3:0]  n;                   // OUT bytes
+ reg [1:0]  pk;                  // packet being sent: 0 token, 1 data, 2 ACK
+ reg [3:0]  tidx;                // its next byte
+-reg [7:0]  tmr;
++reg [9:0]  tmr;
+ reg        sent;                // the packet's tx_go has been given (tx_busy follows a clock later)
+ reg [7:0]  pid;
+-reg [3:0]  rcnt;                // bytes after the PID
++reg [6:0]  rcnt;                // bytes after the PID
++reg [7:0]  rmem [0:63];         // an IN's data
++assign rbyte = rmem[ridx];
++always @(posedge clk) if (xs == X_RX && rx_byte && pid != 8'h00 && !rcnt[6]) rmem[rcnt[5:0]] <= rx_data;
+ reg        rbig;
+ assign busy = xs != X_IDLE;
+ assign oidx = tidx[2:0] - 3'd1;
+ 
+ wire [10:0] tokd = { e, a };
+ wire [4:0]  c5   = crc5(tokd);
+-wire [7:0]  tpid = k == K_SETUP ? P_SETUP : k == K_IN ? P_IN : P_OUT;
++wire [7:0]  tpid = k == K_SETUP ? P_SETUP : k == K_IN ? P_IN : k == K_SOF ? P_SOF : P_OUT;
+ assign tx_data = pk == 2'd2 ? P_ACK :
+                  pk == 2'd0 ? (tidx == 4'd0 ? tpid : tidx == 4'd1 ? { e[0], a } : { c5, e[3:1] }) :
+                  tidx == 4'd0 ? (t ? P_DATA1 : P_DATA0) : obyte;
+ assign tx_end  = pk == 2'd2 ? tidx >= 4'd1 : pk == 2'd0 ? tidx >= 4'd3 : tidx >= n + 4'd1;
+ assign tx_crc  = pk == 2'd1;
+ 
+-localparam integer GAP_CLK  = 2 * CPB;      // idle bus (J) after the last packet's EOP before we send
++wire [6:0] GAP_CLK  = { cpb, 1'b0 };        // two bits of idle bus (J) after the last packet's EOP before we send
+ // idle: clocks since the bus was last busy (either direction), saturating at GAP_CLK
+-reg [7:0] idle;
++reg [6:0] idle;
+ always @(posedge clk)
+-    if (rst || tx_busy || rx_active) idle <= 8'd0;
+-    else if (idle != GAP_CLK) idle <= idle + 8'd1;
+-localparam integer TOUT_CLK = TOUT * CPB;
++    if (rst || tx_busy || rx_active) idle <= 7'd0;
++    else if (idle != GAP_CLK) idle <= idle + 7'd1;
++wire [9:0] TOUT_CLK = cpb * TOUT;
+ 
+ always @(posedge clk) begin
+     done <= 1'b0; tx_go <= 1'b0;
+@@ -116,8 +125,9 @@ always @(posedge clk) begin
+         X_TOK, X_DATA, X_ACK: begin
+             sent <= 1'b1;
+             if (sent && !tx_busy) begin
+-                tmr <= 8'd0;
++                tmr <= 10'd0;
+                 if (xs == X_ACK) begin xs <= X_IDLE; done <= 1'b1; res <= RES_DATA; end
++                else if (k == K_SOF) begin xs <= X_IDLE; done <= 1'b1; res <= RES_ACK; end
+                 else if (xs == X_TOK && k != K_IN) xs <= X_GAP;
+                 else xs <= X_WAIT;
+             end
+@@ -130,26 +140,26 @@ always @(posedge clk) begin
+             end
+         end
+         X_WAIT: begin                           // the device's packet must start within TOUT bit times
+-            tmr <= tmr + 8'd1;
+-            if (rx_active) begin xs <= X_RX; rcnt <= 4'd0; rbig <= 1'b0; pid <= 8'h00; end
++            tmr <= tmr + 10'd1;
++            if (rx_active) begin xs <= X_RX; rcnt <= 7'd0; rbig <= 1'b0; pid <= 8'h00; end
+             else if (tmr == TOUT_CLK) begin xs <= X_IDLE; done <= 1'b1; res <= RES_TOUT; end
+         end
+         X_RX: begin
+             if (rx_byte) begin
+                 if (pid == 8'h00) pid <= rx_data;
+                 else begin
+-                    if (!rcnt[3]) rbuf[8 * rcnt[2:0] +: 8] <= rx_data;
+-                    if (rcnt == 4'd10) rbig <= 1'b1; else rcnt <= rcnt + 4'd1;
++                    if (rcnt[6:3] == 4'd0) rbuf[8 * rcnt[2:0] +: 8] <= rx_data;
++                    if (rcnt == (fs ? 7'd66 : 7'd10)) rbig <= 1'b1; else rcnt <= rcnt + 7'd1;
+                 end
+             end
+             if (rx_eop) begin
+-                tmr <= 8'd0;
++                tmr <= 10'd0;
+                 if (rx_err || rbig) begin   // (a bad PID check nibble is never one of the PIDs below: ERR there)
+                     xs <= X_IDLE; done <= 1'b1; res <= RES_ERR;
+                 end else if (k == K_IN && (pid == P_DATA0 || pid == P_DATA1)) begin
+-                    if (rcnt < 4'd2 || !rx_crc_ok) begin xs <= X_IDLE; done <= 1'b1; res <= RES_ERR; end
+-                    else begin rlen <= rcnt - 4'd2; rtog <= pid == P_DATA1; xs <= X_GAP; pk <= 2'd2; end
+-                end else if (rcnt != 4'd0) begin
++                    if (rcnt < 7'd2 || !rx_crc_ok) begin xs <= X_IDLE; done <= 1'b1; res <= RES_ERR; end
++                    else begin rlen <= rcnt - 7'd2; rtog <= pid == P_DATA1; xs <= X_GAP; pk <= 2'd2; end
++                end else if (rcnt != 7'd0) begin
+                     xs <= X_IDLE; done <= 1'b1; res <= RES_ERR;
+                 end else begin
+                     xs <= X_IDLE; done <= 1'b1;
+diff --git a/hw/rtl/top/pc_soc.v b/hw/rtl/top/pc_soc.v
+index 5c05d94..6b24040 100644
+--- a/hw/rtl/top/pc_soc.v
++++ b/hw/rtl/top/pc_soc.v
+@@ -29,6 +29,7 @@ module pc_soc #(
+     parameter VRAM_KB        = 16320,           // the SVGA frame buffer (core 3)
+     parameter L2_IDX_BITS    = 0,               // L2 lines, log2 (16 bytes each); 0: by the build defines
+     parameter CLK_HZ         = 50_000_000,      // the system clock (clk): every peripheral that counts time in clocks
++    parameter USB_CLK_MS     = 12_000,          // usb_clk's clocks per ms: 12 MHz (low-speed devices), 48_000: 48 MHz (full speed too)
+     parameter HB_CYCLES      = 50000000,        // debug_monitor hang-locator period
+     parameter APP_ADDR_WIDTH = 28
+ )(
+@@ -1436,7 +1437,7 @@ wire [7:0]  usb2_dbg_wd; wire [13:0] usb2_dbg_pc; wire usb2_dbg_conn, usb2_coner
+ wire        pad_kbmode;                         // usb_keyboard -> gameport: the pad is in keyboard mode
+ wire        uk_rep, uk_on, um_rep, um_on;
+ wire [7:0]  uk_mod, uk_1, uk_2, uk_3, uk_4, um_btn, um_dx, um_dy;
+-usb_ports uports (
++usb_ports #(.CLK_MS(USB_CLK_MS)) uports (
+     .usbclk(usb_clk), .usbrst_n(usb_rst_n),
+     .usb1_dp(usb_dp), .usb1_dm(usb_dm), .usb2_dp(usb2_dp), .usb2_dm(usb2_dm),
+     .leds(kbd_leds),
+diff --git a/sim/usbh/tb_usbh_xact.v b/sim/usbh/tb_usbh_xact.v
+index ff9c25e..922e4bc 100644
+--- a/sim/usbh/tb_usbh_xact.v
++++ b/sim/usbh/tb_usbh_xact.v
+@@ -20,7 +20,7 @@ pullup   (dm);                          // low-speed device pull-up on D-
+ 
+ wire       tx_go, tx_end, tx_take, tx_busy, rx_active, rx_byte, rx_eop, rx_err, rx_crc_ok, tx_crc;
+ wire [7:0] tx_data, rx_data;
+-usbh_line line (.clk(clk), .rst(rst), .dp_i(dp), .dm_i(dm), .dp_o(h_dp), .dm_o(h_dm), .oe(h_oe),
++usbh_line line (.clk(clk), .rst(rst), .fs(1'b0), .cpb(6'd8), .dp_i(dp), .dm_i(dm), .dp_o(h_dp), .dm_o(h_dm), .oe(h_oe),
+     .tx_go(tx_go), .tx_data(tx_data), .tx_end(tx_end), .tx_crc(tx_crc), .tx_take(tx_take), .tx_busy(tx_busy),
+     .eop_go(1'b0), .reset_drv(1'b0),
+     .rx_active(rx_active), .rx_byte(rx_byte), .rx_data(rx_data), .rx_eop(rx_eop), .rx_err(rx_err), .rx_crc_ok(rx_crc_ok), .line());
+@@ -36,8 +36,8 @@ wire [2:0] oidx;
+ wire       done, rtog, busy;
+ wire [2:0] res;
+ wire [63:0] rbuf;
+-wire [3:0] rlen;
+-usbh_xact x (.clk(clk), .rst(rst), .go(go), .kind(kind), .addr(addr), .endp(endp), .tog(tog), .olen(olen),
++wire [6:0] rlen;
++usbh_xact x (.clk(clk), .rst(rst), .fs(1'b0), .cpb(6'd8), .ridx(6'd0), .rbyte(), .go(go), .kind(kind), .addr(addr), .endp(endp), .tog(tog), .olen(olen),
+     .oidx(oidx), .obyte(odata[8*oidx +: 8]), .done(done), .res(res), .rbuf(rbuf), .rlen(rlen), .rtog(rtog),
+     .busy(busy), .tx_go(tx_go), .tx_data(tx_data), .tx_end(tx_end), .tx_crc(tx_crc), .tx_take(tx_take), .tx_busy(tx_busy),
+     .rx_active(rx_active), .rx_byte(rx_byte), .rx_data(rx_data), .rx_eop(rx_eop), .rx_err(rx_err), .rx_crc_ok(rx_crc_ok));
+@@ -207,7 +207,7 @@ initial begin
+                    dev_rx; if (rxn != 1 || rxb[0] !== 8'hD2) begin $display("FAIL: no ACK after DATA"); errors = errors + 1; end end
+         join
+         expect_res(RES_DATA, d == 0 ? "IN DATA1 x8" : d == 1 ? "IN DATA1 x8, device -1.5%" : "IN DATA1 x8, device +1.5%");
+-        if (rlen !== 4'd8 || rtog !== 1'b1 || rbuf !== pat) begin
++        if (rlen !== 7'd8 || rtog !== 1'b1 || rbuf !== pat) begin
+             $display("FAIL: data %016x len %0d tog %0d", rbuf, rlen, rtog); errors = errors + 1; end
+     end
+     bitp = 666.667;

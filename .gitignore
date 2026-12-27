@@ -8,3 +8,5 @@
 __pycache__/
 *.vcd
 *.fst
+# what was on SD cards before
+/backup/

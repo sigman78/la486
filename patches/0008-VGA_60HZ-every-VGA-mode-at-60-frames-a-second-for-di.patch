@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: la486 <la486@localhost>
 Date: Sat, 26 Dec 2026 22:55:24 -0800
-Subject: [PATCH 8/8] VGA_60HZ: every VGA mode at 60 frames a second, for
- digital monitors
+Subject: [PATCH] VGA_60HZ: every VGA mode at 60 frames a second, for digital
+ monitors
 
 The 350 and 400 line modes run at 70 Hz, which many monitors refuse over DVI.
 With the input vga_60hz they get the 525 lines of 640x480, the picture in the

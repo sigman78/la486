@@ -11,7 +11,8 @@
   **[M]**; with the board's own parts about 92 % **[E]**. With x87 it needs 121 % and does not fit **[M]**.
 - **Speed.** The PC as it is now places at 37 to 39 MHz untuned, a little under the 41 to 45 MHz of the first estimate **[M]**. Doom at full
   detail should then run at 18 to 20 fps **[E]**. Quake and other x87 programs are out.
-- **Software.** The PC without x87, with the board's memory, boots FreeDOS to its prompt in simulation **[M]**. Nothing has run on the board.
+- **Software.** The PC without x87, with the board's memory, boots FreeDOS to its prompt **[M]**.
+  On the board it starts from the SD card and plays a real-mode game, Kiloblaster, with a USB keyboard.
 - **Main risks.** Logic is the tight resource, the clock has no margin at 40 MHz, and the monitor has to accept 70 Hz modes.
 - **ESP32.** Not needed to boot. Best later use: Bluetooth keyboard and mouse.
 
@@ -171,11 +172,14 @@ Every source ends in open486's keyboard device, which takes ordinary scan codes,
 1. **Serial, for first light:** the bytes of the board's USB serial port are typed as keys (`UART_KBD`, already used by the simulation).
    A terminal sends no key releases, so this is for the BIOS and DOS commands, not for games.
 2. **USB on US2:** open486 has its own USB host, for low-speed (1.5 Mbit/s) devices only. The keyboards at hand are all full speed
-   (12 Mbit/s), and neither the host nor most keyboards can change that, so the host has to learn full speed: a 48 MHz clock (its line
-   layer is prepared for that), a full-speed device recognised, a start-of-frame packet every millisecond, packets of up to 64 bytes.
-   QMK keyboards suit it well: their first interface speaks the "boot" format with 8-byte reports, the one the host reads. Upstream's
-   testbench for the host can be extended, so most of this is testable without the board. Fallback: a low-speed keyboard, e.g.
-   Logitech K290. To check first: whether US2 gives a keyboard 5 V.
+   (12 Mbit/s), and neither the host nor most keyboards can change that, so the host learned full speed (`patches/0009`): a 48 MHz clock,
+   a start-of-frame packet every millisecond, packets of up to 64 bytes. It takes low-speed devices as well. `sim/usb.sh` tests it
+   against models of a plain keyboard, one with QMK firmware (three interfaces; the host reads the "boot" one) and a mouse, with clocks
+   0.25 % off, slow answers and broken packets. By the board's schematic US2 passes on the 5 V, and the host's 15 k pull-downs are there.
+   On the board a QMK keyboard (USB 1.1, 8-byte control packets, three interfaces) is found and types. **Not explained:** in its first
+   minute it dropped off the bus eight times, after 0.1 to 21 seconds, each time just after a start-of-frame packet; the PC finds it again by
+   itself. Later it stayed for as long as it was watched, with the pull-downs on or off alike, so they are not the reason; the plug's contact and
+   the 5 V on US2 are left. A keyboard with cable and Bluetooth answered briefly, then kept both wires low. `tools/usb_test.py` records it all.
 3. **Bluetooth through the ESP32,** later: see below.
 
 ## The ESP32
@@ -188,7 +192,7 @@ Not needed to boot. In order of value:
 3. **Copying disk images to the SD card over WiFi.** Only while the PC is held in reset, because they share the card.
 4. **Network card backend.** Upstream has an NE2000, but its Ethernet PHY is missing here. Later, if ever.
 
-The FPGA must keep the ESP32 off the SD pins: hold it in reset (`wifi_en`) at first, own firmware later.
+The FPGA keeps the ESP32 off the SD pins: it holds it in reset (`wifi_en`). Own firmware later.
 
 ## Risks
 
@@ -211,7 +215,8 @@ Each step ends with something that can be seen or tested.
 2. **First light:** board top, BIOS from block RAM, 37.5 MHz, picture. Keyboard over the USB serial port (`UART_KBD`), so that no input
    hardware is needed yet. **Done** on 26 December 2026: BIOS screen on the monitor, 30,336 KB, Setup by serial keys.
 3. **DOS from the SD card,** a full-speed USB keyboard on US2 (the host extended and tested in simulation first). Done when a real-mode
-   game plays.
+   game plays. **Done** on 27 December 2026: FreeDOS from the card, Kiloblaster with a QMK keyboard. The bitstream was a trial: its SDRAM side
+   reached 98.7 of 100 MHz in the slow corner; two of the first three seeds did not route within 4000 s.
 4. **Sound:** Sound Blaster and OPL3 on the jack. Done when a protected-mode game (Doom) plays with music.
 5. **Mouse:** second USB port on GPIO, or the ESP32.
 6. **Speed:** cut worst paths, try for 50 MHz and more.

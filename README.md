@@ -3,8 +3,8 @@
 A 486-class DOS PC on the [ULX3S](https://github.com/emard/ulx3s) (Lattice ECP5-85F, 32 MB SDRAM), as a port of an
 existing FPGA 486. Wanted: picture and sound, keyboard, a mouse if it is cheap, and DOS games.
 
-**State:** the PC runs on the board at 37.5 MHz: BIOS on the monitor, keys over the serial port. No disk, USB or sound yet. In
-simulation it boots FreeDOS.
+**State:** the PC runs on the board at 37.5 MHz, starts FreeDOS from the SD card and plays a real-mode game (Kiloblaster) with a USB
+keyboard. No sound yet, no mouse.
 [docs/feasibility.md](docs/feasibility.md) has the answer to "does it fit, how fast, from which project, and in what order".
 
 ## Layout
@@ -16,12 +16,14 @@ simulation it boots FreeDOS.
 | `patches/` | our changes to open486, one patch a subject |
 | `rtl/top/` | the board's top level: clocks, resets, the PC, memory, picture |
 | `rtl/test/`, `tools/video_test.py` | the picture alone: test patterns, clock counters, the monitor's abilities |
+| `rtl/test/usb_test.sv`, `tools/usb_test.py` | US2 alone: writes down all that a USB keyboard and the host say to each other |
 | `rtl/mem/line_port.sv` | the SDRAM adapter: open486's cache lines on one side, `sdram_ctrl` on the other |
 | `rtl/pccfpga/` | the SDRAM controller, DVI output, PLLs and helpers from `../pccfpga` (MIT); each file's first line says what was changed |
 | `rtl/cpu/c3_nofpu.v` | the empty module that stands where the x87 was |
 | `synth/` | the bitstream: build script, pin file, check of the memories' contents |
 | `sim/` | the whole PC and the whole board in Verilator, the SDRAM model, our tests |
 | `tools/console.py` | type on the PC from this computer, over the USB serial port |
+| `tools/make_card.py`, `write_card.sh` | the content of an SD card, FreeDOS and games; and putting it on the card, with a backup of what was there |
 | `scripts/fetch_upstream.sh` | clones the upstream projects at the versions that were measured |
 | `scripts/ecp5.sh` | makes upstream's sources ready for yosys and the ECP5 |
 | `scripts/lean.sh` | empties the blocks that do not fit the chip, for synthesis and simulation alike |
@@ -36,6 +38,8 @@ Python 3 (with Pillow for the screenshots) and GNU `as` / `ld`.
 
 ```bash
 sim/unit.sh             # the SDRAM adapter alone, random traffic
+sim/usb.sh              # the USB host against model keyboards and mice, 16 cases (20 seconds)
+sim/usb_test.sh         # the USB recorder with a model keyboard
 sim/build.sh            # the PC -> build/sim/obj/Vtb_sysbios
 sim/run.sh nofpu        # how the CPU behaves without x87
 sim/run.sh memmap       # the memory map
@@ -57,6 +61,10 @@ sim/ulx3s.sh screen +ms=140 +see_from=74                 # the BIOS screen -> bu
 tools/console.py --type '<Del>' --keys-file keys.txt     # keys for the serial port; the first number is the wait in ms: make it 104
 sim/ulx3s.sh setup +ms=215 +see_from=155 +keys=keys.txt  # BIOS Setup (2 minutes)
 sim/ulx3s.sh reset +ms=55 +see_from=18 +reset_at=28      # the reset button
+printf '104 29\n20 f0\n1 29\n' > space.txt                 # the space bar, so that the BIOS does not wait
+sim/ulx3s.sh card +ms=520 +see_from=500 +keys=space.txt +sd_bin=build/sim/run_disktest/disk.img +want=PASS   # the disk test, from a card (6 minutes)
+printf '175 00 4c\n' > del.txt                           # Del on a USB keyboard: ms to wait, modifiers, HID key
+sim/ulx3s.sh usb +ms=260 +see_from=225 +usb_keys=del.txt # opens Setup
 ```
 
 ## On the board
@@ -67,8 +75,22 @@ fpga-lease run --for 5m --what "la486" -- openFPGALoader -b ulx3s build/ulx3s/ul
 tools/console.py                # this terminal is the keyboard now; Ctrl-] ends
 ```
 
-The monitor goes on the HDMI connector, the USB cable on US1. The PC's keyboard is that serial port for now, 115200 baud, and its debug
-output comes back on it. There is no disk yet, and the board's flash is not connected to the PC: settings last until power-off.
+The monitor goes on the HDMI connector, the USB cable on US1. A USB keyboard goes on US2, the other micro-USB
+connector, through an OTG adapter; the serial port is a second keyboard, 115200 baud, and the PC's debug output comes back on it.
+The board's flash is not connected to the PC: settings last until power-off.
+
+**If a USB keyboard does nothing:** `synth/usb_test.sh` builds a small bitstream with the same USB host and a recorder (half a minute). Load
+it and run `tools/usb_test.py --for 60`: it prints every packet, every change of the wires, and how fast the wires discharge. A keyboard
+that also does Bluetooth has to be switched to its cable. Hubs are not supported.
+
+**The disk** is the SD card, from its first sector. `tools/make_card.py` makes a content with FreeDOS and games:
+
+```bash
+tools/make_card.py FD13LITE.img card.img kiloblas.zip wing.zip      # where to get them: make_card.py --help
+sudo dd if=card.img of=/dev/sdX bs=4M conv=fsync status=progress   # ERASES the card; sdX is its name in lsblk
+```
+
+The ESP32 shares the card's pins, so the bitstream keeps it in reset.
 
 **70 Hz or 60:** a VGA shows text and most games at 70 Hz, and many monitors refuse that over HDMI. With switch 1 off, every mode goes out
 at 60 Hz, as 640x480 or 720x480 with black bars; programs that wait for the retrace then run 14 % slower. With switch 1 on, the modes

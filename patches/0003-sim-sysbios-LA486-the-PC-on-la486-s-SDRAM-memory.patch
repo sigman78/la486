@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: la486 <la486@localhost>
 Date: Sat, 26 Dec 2026 20:24:14 -0800
-Subject: [PATCH 3/8] sim/sysbios: LA486, the PC on la486's SDRAM memory
+Subject: [PATCH] sim/sysbios: LA486, the PC on la486's SDRAM memory
 
 40 MHz, 30 MB, a 64 KB L2, and la486_memory (line_port, the pads and the
 SDRAM model) in place of the MIG model. An error of the SDRAM model fails

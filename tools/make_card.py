@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""Make the content of an SD card for the PC: a bootable FreeDOS disk of about 500 MB with games on it.
+
+  make_card.py FD13LITE.img card.img [GAME.zip | DIRECTORY ...]
+
+FD13LITE.img is in FD13-LiteUSB.zip (https://www.freedos.org/download/): its boot sectors, kernel, shell and tools are
+used. A GAME.zip is a package of FreeDOS's repository
+(https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/repositories/latest/games/); it goes to C:\\GAMES, without its
+source code. A DIRECTORY goes to C:\\GAMES\\ITSNAME.
+
+card.img ends after the last file, so that it is quick to write; the partition is larger than the file. To write it, with
+the card's own device name (it ERASES the card):
+
+  sudo dd if=card.img of=/dev/sdX bs=4M conv=fsync status=progress
+"""
+import argparse
+import os
+import struct
+import sys
+import time
+import zipfile
+
+SECTOR, HEADS, TRACK, CYLINDERS = 512, 16, 63, 1008
+START, PER_CLUSTER, ROOT_ENTRIES = 63, 16, 512          # the partition's first sector; 8 KB clusters
+
+STARTUP = r"""@echo off
+SET DOSDIR=C:\FREEDOS
+SET PATH=C:\FREEDOS\BIN
+SET NLSPATH=C:\FREEDOS\NLS
+SET TEMP=C:\TEMP
+SET DIRCMD=/P /OGN /Y
+SET BLASTER=A220 I5 D1 H5 T6
+PROMPT $p$g
+alias reboot=fdapm warmboot
+ver
+echo.
+echo The games:
+dir /w /ad C:\GAMES
+"""
+CONFIG = r"""!COUNTRY=001,858:\FREEDOS\BIN\COUNTRY.SYS
+!LASTDRIVE=Z
+!BUFFERS=20
+!FILES=40
+DOS=HIGH
+DEVICE=\FREEDOS\BIN\HIMEMX.EXE
+SHELLHIGH=\FREEDOS\BIN\COMMAND.COM \FREEDOS\BIN /E:2048 /P=\FDAUTO.BAT
+"""
+
+
+class File:
+    def __init__(self, data, stamp=None, attributes=0x20):
+        self.data, self.attributes = data, attributes
+        t = stamp or time.localtime()[:6]
+        year = min(max(t[0], 1980), 2107)
+        self.time = t[3] << 11 | t[4] << 5 | t[5] // 2
+        self.date = (year - 1980) << 9 | t[1] << 5 | t[2]
+
+
+def read_fat16(image):
+    """The first partition's files as nested dictionaries, by 11-character names; and the two boot sectors."""
+    start = struct.unpack_from('<I', image, 0x1BE + 8)[0] * SECTOR
+    boot = image[start:start + SECTOR]
+    size, per_cluster, reserved, fats, entries, _, _, fat_size = struct.unpack_from('<HBHBHHBH', boot, 11)
+    if image[510:512] != b'\x55\xAA' or size != SECTOR or b'FAT16' not in boot[54:62]:
+        sys.exit('not an image with a FAT16 partition')
+    fat = start + reserved * SECTOR
+    root = fat + fats * fat_size * SECTOR
+    first, cluster = root + entries * 32, per_cluster * SECTOR
+
+    def chain(n):
+        out = bytearray()
+        while 2 <= n < 0xFFF8:
+            at = first + (n - 2) * cluster
+            out += image[at:at + cluster]
+            n = struct.unpack_from('<H', image, fat + 2 * n)[0]
+        return out
+
+    def directory(raw):
+        out = {}
+        for i in range(0, len(raw), 32):
+            e = raw[i:i + 32]
+            if e[0] == 0:
+                break
+            if e[0] in (0xE5, 0x2E) or e[11] & 0x08:                # deleted, "." and "..", labels and long names
+                continue
+            when, day, n, length = struct.unpack_from('<HHHI', e, 22)
+            if e[11] & 0x10:
+                out[bytes(e[:11])] = directory(chain(n))
+            else:
+                f = out[bytes(e[:11])] = File(bytes(chain(n)[:length]), attributes=e[11])
+                f.time, f.date = when, day
+        return out
+    return directory(image[root:first]), bytearray(image[:SECTOR]), bytearray(boot)
+
+
+def name83(name):
+    base, dot, extension = name.upper().rpartition('.') if '.' in name else (name.upper(), '', '')
+    if not base or len(base) > 8 or len(extension) > 3 or not all(33 <= ord(c) < 127 and c not in '."*+,/:;<=>?[\\]|' for c in base + extension):
+        return None
+    return base.ljust(8).encode() + extension.ljust(3).encode()
+
+
+def put(tree, path, file):
+    """False if a name does not fit DOS."""
+    names = [name83(p) for p in path]
+    if None in names:
+        return False
+    for n in names[:-1]:
+        tree = tree.setdefault(n, {})
+    tree[names[-1]] = file
+    return True
+
+
+class Disk:
+    def __init__(self):
+        self.sectors = CYLINDERS * HEADS * TRACK - START
+        clusters = self.sectors // PER_CLUSTER
+        self.fat_size = (2 * (clusters + 2) + SECTOR - 1) // SECTOR
+        self.clusters = (self.sectors - 1 - 2 * self.fat_size - ROOT_ENTRIES * 32 // SECTOR) // PER_CLUSTER
+        assert 4085 <= self.clusters < 65525
+        self.fat = [0xFFF8, 0xFFFF]
+        self.data = bytearray()
+
+    def store(self, data):
+        """The first cluster of the data, stored in one piece; 0 for an empty file."""
+        if not data:
+            return 0
+        size = PER_CLUSTER * SECTOR
+        n, first = (len(data) + size - 1) // size, len(self.fat)
+        if first + n > self.clusters + 2:
+            sys.exit('the disk is full')
+        self.fat += [*range(first + 1, first + n), 0xFFFF]
+        self.data += data + bytes(n * size - len(data))
+        return first
+
+    @staticmethod
+    def entry(name, attributes, cluster, length, when, day):
+        return struct.pack('<11sB10xHHHI', name, attributes, when, day, cluster, length)
+
+    def store_tree(self, tree, parent=None):
+        """A directory: its place is taken before its content's, because the directories in it point back to it."""
+        now = File(b'')
+        size = PER_CLUSTER * SECTOR
+        if parent is None:
+            own = 0
+        else:
+            length = (len(tree) + 2) * 32
+            own = self.store(bytes((length + size - 1) // size * size))
+        out = bytearray()
+        if parent is not None:
+            out += self.entry(b'.          ', 0x10, own, 0, now.time, now.date)
+            out += self.entry(b'..         ', 0x10, parent, 0, now.time, now.date)
+        for name, x in tree.items():
+            if isinstance(x, dict):
+                out += self.entry(name, 0x10, self.store_tree(x, own), 0, now.time, now.date)
+            else:
+                out += self.entry(name, x.attributes, self.store(x.data), len(x.data), x.time, x.date)
+        if parent is None:
+            return out
+        at = (own - 2) * size
+        self.data[at:at + len(out)] = out
+        return own
+
+    def image(self, tree, mbr, boot):
+        # the kernel first, then the shell: the boot sector finds the kernel in the root directory
+        label = self.entry(b'LA486      ', 0x08, 0, 0, File(b'').time, File(b'').date)
+        root = self.store_tree(tree) + label
+        assert len(root) <= ROOT_ENTRIES * 32
+        # the partition: type 6, active; first and last sector as cylinder, head, sector
+        last = CYLINDERS - 1
+        mbr[0x1BE:0x1FE] = struct.pack('<8BII', 0x80, 1, 1, 0, 6, HEADS - 1, TRACK | last >> 8 << 6, last & 255,
+                                       START, self.sectors) + bytes(48)
+        struct.pack_into('<HBHBHHBHHHII', boot, 11, SECTOR, PER_CLUSTER, 1, 2, ROOT_ENTRIES, 0, 0xF8, self.fat_size,
+                         TRACK, HEADS, START, self.sectors)
+        struct.pack_into('<BBBI11s8s', boot, 36, 0x80, 0, 0x29, int(time.time()) & 0xFFFFFFFF, b'LA486      ', b'FAT16   ')
+        fat = struct.pack(f'<{len(self.fat)}H', *self.fat).ljust(self.fat_size * SECTOR, b'\0')
+        return bytes(mbr) + bytes((START - 1) * SECTOR) + bytes(boot) + fat * 2 + root.ljust(ROOT_ENTRIES * 32, b'\0') + bytes(self.data)
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument('freedos')
+    a.add_argument('card')
+    a.add_argument('games', nargs='*')
+    a = a.parse_args()
+    source, mbr, boot = read_fat16(open(a.freedos, 'rb').read())
+    kernel, shell, dos = (name83(n) for n in ('KERNEL.SYS', 'COMMAND.COM', 'FREEDOS'))
+    if any(n not in source for n in (kernel, shell, dos)):
+        sys.exit('no FreeDOS in ' + a.freedos)
+    tree = {n: source[n] for n in (kernel, shell, dos)}
+    tree[name83('FDCONFIG.SYS')] = File(CONFIG.replace('\n', '\r\n').encode())
+    tree[name83('FDAUTO.BAT')] = File(STARTUP.replace('\n', '\r\n').encode())
+    tree[name83('TEMP')] = {}
+    games = tree[name83('GAMES')] = {}
+    for g in a.games:
+        skipped = []
+        if os.path.isdir(g):
+            title = os.path.basename(os.path.abspath(g))
+            for folder, _, names in os.walk(g):
+                inside = os.path.relpath(folder, g).split(os.sep) if folder != g else []
+                for n in names:
+                    p = os.path.join(folder, n)
+                    if not put(games, [title, *inside, n], File(open(p, 'rb').read(), time.localtime(os.path.getmtime(p))[:6])):
+                        skipped.append(n)
+        else:
+            with zipfile.ZipFile(g) as z:
+                for i in z.infolist():
+                    p = [x for x in i.filename.replace('\\', '/').split('/') if x]
+                    if i.is_dir() or p[0].upper() != 'GAMES':
+                        continue
+                    if not put(games, p[1:], File(z.read(i), i.date_time)):
+                        skipped.append(i.filename)
+        print(f'{os.path.basename(g)}' + (f': left out, not DOS names: {", ".join(skipped)}' if skipped else ''))
+    disk = Disk()
+    data = disk.image(tree, mbr, boot)
+    with open(a.card, 'wb') as f:
+        f.write(data)
+    print(f'{a.card}: {len(data) / 1e6:.1f} MB to write; a disk of {CYLINDERS * HEADS * TRACK * SECTOR / 1e6:.0f} MB ({CYLINDERS},{HEADS},{TRACK}), '
+          f'{(disk.clusters + 2 - len(disk.fat)) * PER_CLUSTER * SECTOR / 1e6:.0f} MB free')
+
+
+if __name__ == '__main__':
+    main()

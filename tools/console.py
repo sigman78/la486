@@ -140,4 +140,5 @@ def main():
         os.close(port)
 
 
-main()
+if __name__ == "__main__":
+    main()

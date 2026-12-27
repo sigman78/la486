@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: la486 <la486@localhost>
 Date: Sat, 26 Dec 2026 20:08:03 -0800
-Subject: [PATCH 2/8] Memory size, frame buffer size and L2 size as parameters
+Subject: [PATCH] Memory size, frame buffer size and L2 size as parameters
 
 pc_soc: RAM_MB, VRAM_KB, L2_IDX_BITS; BIOS: MEM_MB; mkbootcfg.py: --mem-mb
 and --no-fpu. The defaults are what was there before. Above RAM_MB there

@@ -1,10 +1,12 @@
-// The PC on the ULX3S. Step 2, first light: picture, SDRAM and the serial port.
+// The PC on the ULX3S.
 //
 //   Picture    the HDMI connector, as DVI
-//   Keyboard   the serial port of the USB cable (US1), 115200 baud: every byte is a scan code (set 2)
+//   Keyboard   a USB keyboard on US2, through an OTG adapter; and the serial port of the USB cable (US1), 115200 baud:
+//              every byte is a scan code (set 2)
+//   Disk       the SD card, 4 bits wide. The ESP32 sits on the same pins, so it is held in reset
 //   BIOS       in block RAM. The board's flash has no pins here, so the BIOS's habit of saving its settings there
 //              cannot reach it
-//   No SD card, no USB, no sound yet. The SD pins are absent on purpose: the ESP32 shares them
+//   No sound yet
 //
 // Switch 1 off: every mode at 60 Hz, for monitors that refuse a VGA's 70. On: as a VGA sends it, 70 Hz for text and most games.
 // Buttons: FIRE1 resets the PC, FIRE2 held down prints every I/O access on the serial port, UP prints the CPU's registers.
@@ -33,9 +35,20 @@ module ulx3s_pc #(
     output logic [12:0] sdram_a,
     output logic [1:0]  sdram_dqm,
     inout  wire  [15:0] sdram_d,
+    output logic        sd_clk,
+    inout  wire         sd_cmd,
+    inout  wire  [3:0]  sd_d,
+    inout  wire         usb_fpga_bd_dp,                // US2
+    inout  wire         usb_fpga_bd_dn,
+    output logic        usb_fpga_pu_dp,                // through 15 k: a host pulls both lines down
+    output logic        usb_fpga_pu_dn,
+    output logic        wifi_en,
     output logic        wifi_gpio0
 );
-    assign wifi_gpio0 = 1'b1;                          // or the ESP32 takes the board over
+    assign wifi_en        = 1'b0;                      // the ESP32 in reset: its pins let the SD card's go
+    assign wifi_gpio0     = 1'b1;                      // or the ESP32 takes the board over
+    assign usb_fpga_pu_dp = 1'b0;
+    assign usb_fpga_pu_dn = 1'b0;
 
     // ---- clocks --------------------------------------------------------------------------------
     logic clk, clk_mem, clk_sdram, clk_pix, clk_shift, clk_pix_25, clk_shift_25;
@@ -55,6 +68,13 @@ module ulx3s_pc #(
         .clk_25mhz, .clk_pix_25, .clk_shift_25, .want_28(clock_select[0]),
         .clk_pix, .clk_shift, .restart, .is_28, .locked(pix_locked)
     );
+
+    // 48 MHz for USB, exactly: 100 MHz / 5 * 24 = 480 MHz, / 10. Its own reset, so that a keyboard stays known when the PC restarts
+    logic clk_usb, usb_locked, rst_usb;
+    pll_core #(.REFERENCE(5), .FEEDBACK(2), .SECOND(12), .OUTPUT(10)) usb_pll (
+        .clk_25mhz(clk_mem), .clk(clk_usb), .locked(usb_locked)
+    );
+    reset_sync usb_reset (.clk(clk_usb), .arst(!(mem_locked && usb_locked)), .rst(rst_usb));
 
     // ---- resets --------------------------------------------------------------------------------
     // The memory starts first and is not touched by the PC's resets. The PC's own reset (keyboard controller, port 92h, triple
@@ -93,7 +113,7 @@ module ulx3s_pc #(
     /* verilator lint_off PINCONNECTEMPTY */
     pc_soc #(
         .ROM_INIT(ROM_INIT), .CFG_INIT(CFG_INIT), .BOOT_FLASH(0), .CLKS_PER_BIT((PC_HZ + 57_600) / 115_200),
-        .CLK_HZ(PC_HZ), .HB_CYCLES(PC_HZ), .RAM_MB(30), .VRAM_KB(1792), .L2_IDX_BITS(12)
+        .CLK_HZ(PC_HZ), .HB_CYCLES(PC_HZ), .USB_CLK_MS(48_000), .RAM_MB(30), .VRAM_KB(1792), .L2_IDX_BITS(12)
     ) pc (
         .clk, .rst_n(!rst), .clk_cpu(clk), .clk_fpu(clk), .clk_vga(clk_pix), .rst_vga_n(!rst_pix),
         .uart_tx(ftdi_rxd), .uart_rx(ftdi_txd),
@@ -104,10 +124,10 @@ module ulx3s_pc #(
         .vga_hs(hsync), .vga_vs(vsync), .vga_blank_n(de), .vga_r(red), .vga_g(green), .vga_b(blue),
         .vga_clock_select(clock_select), .vga_60hz(!sw[0]),
         .clk_svga(clk_pix), .rst_svga_n(!rst_pix), .svga_clock_select(),          // (the lean PC has no SVGA modes)
-        .usb_clk(clk), .usb_rst_n(1'b0), .usb_dp(), .usb_dm(), .usb_dev_type(), .usb2_dp(), .usb2_dm(), .usb2_dev_type(),
+        .usb_clk(clk_usb), .usb_rst_n(!rst_usb), .usb_dp(usb_fpga_bd_dp), .usb_dm(usb_fpga_bd_dn), .usb_dev_type(), .usb2_dp(), .usb2_dm(), .usb2_dev_type(),
         .eth_tx_clk(clk), .eth_tx_en(), .eth_txd(), .eth_rx_clk(clk), .eth_rx_dv(1'b0), .eth_rx_er(1'b0), .eth_rxd(4'd0),
         .audio_l(), .audio_r(), .audio_pcm_l(), .audio_pcm_r(), .sb_test_tone(1'b0), .sb_led_active(), .sb_led_signal(),
-        .disk_rd(), .disk_wr(), .text_mode, .sd_clk(), .sd_cmd(), .sd_dat(),
+        .disk_rd(), .disk_wr(), .text_mode, .sd_clk, .sd_cmd, .sd_dat(sd_d),
         .ui_clk(clk), .ui_rst(rst_app),
         .app_addr, .app_cmd, .app_en, .app_rdy, .app_wdf_data, .app_wdf_mask, .app_wdf_wren, .app_wdf_end(), .app_wdf_rdy,
         .app_rd_data, .app_rd_data_valid
