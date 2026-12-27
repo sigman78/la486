@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Sat, 26 Dec 2026 20:24:14 -0800
+Subject: [PATCH 3/3] sim/sysbios: LA486, the PC on la486's SDRAM memory
+
+40 MHz, 30 MB, a 64 KB L2, and la486_memory (line_port, the pads and the
+SDRAM model) in place of the MIG model. An error of the SDRAM model fails
+the run.
+---
+ sim/sysbios/tb_sysbios.v | 27 ++++++++++++++++++++++++---
+ 1 file changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/sim/sysbios/tb_sysbios.v b/sim/sysbios/tb_sysbios.v
+index f6003f9..79e8cba 100644
+--- a/sim/sysbios/tb_sysbios.v
++++ b/sim/sysbios/tb_sysbios.v
+@@ -41,7 +41,11 @@ initial begin : snap_at
+     integer n;
+     if ($value$plusargs("snap_at=%d", n)) begin repeat (n) @(posedge clk); snap_trig = 1'b1; end
+ end
++`ifdef LA486
++always #12.5 clk = ~clk;                        // 40 MHz
++`else
+ always #10 clk = ~clk;                          // 50 MHz
++`endif
+ // Pixel clock: ~25.175 MHz, or 28.571 MHz (as on the board) when the VGA selects its
+ // 28.322 MHz clock. Unrelated in phase to clk.
+ reg clk_vga = 1'b0;
+@@ -90,6 +94,15 @@ wire         app_en, app_rdy, app_wdf_wren, app_wdf_end, app_wdf_rdy, app_rd_dat
+ wire [127:0] app_wdf_data, app_rd_data;
+ wire [15:0]  app_wdf_mask;
+ 
++`ifdef LA486
++// The ULX3S's SDRAM on its own 100 MHz clock, through la486's line_port and models of the pads and the chip
++la486_memory mem (.clk(clk), .rst(ui_rst), .ready(calib), .*);
++`define TB_MEM_LINE(n) mem.peek_line(28'(n))
++final begin
++    $display("[tb] SDRAM model: %0d errors", mem.errors);
++    if (mem.errors != 0) $display("[tb] RESULT: FAIL (SDRAM timing)");
++end
++`else
+ mig_app_model #(.LINE_BITS(MIG_LINE_BITS)) mig (
+     .ui_clk             (ui_clk),
+     .ui_rst             (ui_rst),
+@@ -107,6 +120,8 @@ mig_app_model #(.LINE_BITS(MIG_LINE_BITS)) mig (
+     .app_rd_data_end    (),
+     .app_rd_data_valid  (app_rd_data_valid)
+ );
++`define TB_MEM_LINE(n) mig.mem[n]
++`endif
+ 
+ // USB: 12 MHz host clock, no device attached (host pull-downs only)
+ reg  usb_clk = 1'b0;
+@@ -141,6 +156,12 @@ pc_soc #(
+     .ROM_INIT     (ROM_HEX),
+     .CFG_INIT     (CFG_HEX),
+     .CLKS_PER_BIT (CLKS_PER_BIT),
++`ifdef LA486
++    .RAM_MB       (30),
++    .VRAM_KB      (1792),
++    .L2_IDX_BITS  (12),                         // 64 KB
++    .CLK_HZ       (40_000_000),
++`endif
+     .BOOT_FLASH   (BOOT_FLASH)
+ ) dut (
+     .clk         (clk),
+@@ -266,7 +287,7 @@ task show_state;
+     begin
+         $display("\n[tb] RTC %02x%02x-%02x-%02x %02x:%02x:%02x  40:17 = %02x  EBDA settings %032x", dut.periph.rtc_inst.ram[7'h32], dut.periph.rtc_inst.ram[7'h09],
+             dut.periph.rtc_inst.ram[7'h08], dut.periph.rtc_inst.ram[7'h07], dut.periph.rtc_inst.ram[7'h04], dut.periph.rtc_inst.ram[7'h02],
+-            dut.periph.rtc_inst.ram[7'h00], mig.mem[28'h41] >> 56 & 8'hFF, mig.mem[28'h9FC9]);
++            dut.periph.rtc_inst.ram[7'h00], `TB_MEM_LINE(28'h41) >> 56 & 8'hFF, `TB_MEM_LINE(28'h9FC9));
+     end
+ endtask
+ initial if ($value$plusargs("keys=%s", keys_name)) begin
+@@ -449,7 +470,7 @@ always @(posedge clk) if (rt_fd != 0 && rt_armed && dut.cpu.rt_valid && rt_n < r
+         dut.cpu.r[0], dut.cpu.r[1], dut.cpu.r[2], dut.cpu.r[3], dut.cpu.r[4], dut.cpu.r[5], dut.cpu.r[6], dut.cpu.r[7],
+         dut.cpu.sel[3], dut.cpu.sel[0], dut.cpu.sel[2], dut.cpu.sel[4], dut.cpu.sel[5]);
+     if (rt_n == rt_peek_n)
+-        $display("[rtpeek] record %0d: [%h] = %h", rt_n, rt_peek_a, mig.mem[rt_peek_a >> 4] >> (32 * rt_peek_a[3:2]));
++        $display("[rtpeek] record %0d: [%h] = %h", rt_n, rt_peek_a, `TB_MEM_LINE(rt_peek_a >> 4) >> (32 * rt_peek_a[3:2]));
+     rt_n = rt_n + 1;
+ end
+ 
+@@ -566,7 +587,7 @@ task dump_mem(input [31:0] a);
+     reg [127:0] line;
+     begin
+         for (q = 0; q < 4; q = q + 1) begin
+-            line = mig.mem[(a >> 4) + q];
++            line = `TB_MEM_LINE((a >> 4) + q);
+             $write("[mem] %h:", a + 16*q);
+             for (w = 0; w < 16; w = w + 1) $write(" %02x", line[8*w +: 8]);
+             $write("\n");

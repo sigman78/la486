@@ -5,14 +5,14 @@
 
 ## Answer
 
-**Yes: a 486SX-class PC at about 40 MHz fits the ULX3S, with the chip nearly full.** Start from open486.
+**Yes: a 486SX-class PC at just under 40 MHz fits the ULX3S, with the chip nearly full.** Start from open486.
 
 - **Size.** Without x87, network, 2D accelerator, SVGA modes, CD menu and the second USB port, the whole PC takes 88.5 % of the logic
   **[M]**; with the board's own parts about 92 % **[E]**. With x87 it needs 121 % and does not fit **[M]**.
-- **Speed.** That build places at 41 to 45 MHz untuned **[M]**. Doom at full detail should then run at about 20 fps **[E]**. Quake and
-  other x87 programs are out.
-- **Software.** The unmodified PC boots FreeDOS in simulation here **[M]**. Nothing has run on the board.
-- **Main risks.** Logic is the tight resource, a mode without x87 has to be written into the CPU, and the monitor has to accept 70 Hz modes.
+- **Speed.** The PC as it is now places at 37 to 39 MHz untuned, a little under the 41 to 45 MHz of the first estimate **[M]**. Doom at full
+  detail should then run at 18 to 20 fps **[E]**. Quake and other x87 programs are out.
+- **Software.** The PC without x87, with the board's memory, boots FreeDOS to its prompt in simulation **[M]**. Nothing has run on the board.
+- **Main risks.** Logic is the tight resource, the clock has no margin at 40 MHz, and the monitor has to accept 70 Hz modes.
 - **ESP32.** Not needed to boot. Best later use: Bluetooth keyboard and mouse.
 
 ## What we need, and what the board has
@@ -26,7 +26,7 @@
 | Picture | HDMI connector, driven as DVI | `dvi_out` + `gpdi_out` from `../pccfpga` |
 | Sound | 3.5 mm jack, 4-bit resistor DAC per channel | sigma-delta or multi-bit noise shaping. DVI carries no sound |
 | Disk | microSD, 4-bit bus | shared with the ESP32: it must stay off those pins |
-| Keyboard, mouse | one USB port (US2) wired to the FPGA | one low-speed device through an OTG adapter. The second needs GPIO wires or the ESP32 |
+| Keyboard, mouse | one USB port (US2) wired to the FPGA | one device through an OTG adapter, see [Keyboard](#keyboard). The second needs GPIO wires or the ESP32 |
 | BIOS | SPI flash, size depends on the board version | upstream's offset of 12 MB needs a 16 MB chip, otherwise move it. Clock goes through the ECP5's `USRMCLK` |
 
 ## The candidates
@@ -56,7 +56,8 @@ A "cell" is one ECP5 logic cell (`TRELLIS_COMB`: a LUT4, half a carry pair, or a
 The chip has 83,640. These builds measure size and speed, they are not working designs. Two things are missing from them:
 
 - the board's own parts (DVI encoder, SDRAM controller, DAC): 2 to 3k cells more **[E]**
-- the logic for a proper no-x87 mode. The x87 is an empty module here, so a little of the CPU around it may have been optimized away too
+- the logic for a proper no-x87 mode. The x87 is an empty module here, so a little of the CPU around it may have been optimized away too.
+  Written since, see the last two rows: it changes little
 
 | Build **[M]** | Cells | EBR of 208 | Multipliers | Result |
 |---|---|---|---|---|
@@ -65,6 +66,9 @@ The chip has 83,640. These builds measure size and speed, they are not working d
 | whole PC with x87, L2 128 KB, no network | 100,998 (121 %) | 177 | 46 | **does not fit** |
 | whole PC, no x87, L2 64 KB, no network | 83,014 (99 %) | 131 | 26 | not routed after 25 minutes, two runs: too full |
 | the same without 2D accelerator, SVGA modes, CD menu, second USB port | 74,063 (89 %) | 118 | 16 | places, 40.7 and 44.9 MHz. A third run was still routing after 20 minutes |
+
+| core 3 with our no-x87 mode (`core3_la486`) | 46,924 (56 %) | 47 | 4 | places, 38.1 to 44.0 MHz, eight runs, median 42.9 |
+| the lean PC as it is simulated: that CPU, 30 MB, one clock (`soc_la486`) | 73,728 (88 %) | 118 | 16 | places, 37.2, 38.9 and 39.3 MHz. A fourth run had no result after 30 minutes |
 
 So **the x87 has to go**; it costs 18k cells. Without it, logic is still the tight resource and block RAM is not.
 Cutting L2 cache frees block RAM only, so 64 KB can stay. 128 KB would fit too (about 32 EBR more **[E]**).
@@ -86,10 +90,14 @@ Where the cells of the no-x87 PC go **[M]** (before packing, by the name of the 
 
 ## Speed
 
-Core 3 as it is places at 42 to 45 MHz and the lean PC at 41 to 45 MHz, so the PC around the CPU does not slow it down. In all four
-runs of core 3 the worst path starts at the output of a level 1 cache RAM, and 59 to 68 % of its time is wiring. The RAM alone takes
-5.6 ns to answer, a quarter of the period: its output register would cut that, for one more pipeline step. So **40 MHz is the
-realistic start, 50 MHz a fair goal for tuning [E]**. Upstream's 100 MHz is out of reach.
+The first estimates, with an empty x87, placed at 42 to 45 MHz (core 3) and 41 to 45 MHz (the lean PC). The real no-x87 CPU alone is about
+as fast, 42.9 MHz in the middle of eight runs. The whole PC with it is slower than estimated, 37 to 39 MHz, and why is not known: its size
+is the same, but more than 80 % of its worst paths is wiring. Until that is tuned, 36 MHz is the safe clock for the board. Lattice's own
+tool, Diamond (free license for this chip), is worth a comparison.
+
+In all four estimate runs of core 3 the worst path starts at the output of a level 1 cache RAM, and 59 to 68 % of its time is
+wiring. The RAM alone takes 5.6 ns to answer, a quarter of the period: its output register would cut that, for one more pipeline
+step. So **36 to 40 MHz is the realistic start, 50 MHz a fair goal for tuning [E]**. Upstream's 100 MHz is out of reach.
 
 What 40 MHz means for games: upstream's 100 MHz results **[U]** scaled down with the clock **[E]**.
 
@@ -101,10 +109,12 @@ What 40 MHz means for games: upstream's 100 MHz results **[U]** scaled down with
 
 A smaller L2 pulls these down a little, memory that is relatively faster pushes them up. Quake and other x87 programs do not run.
 
-**Memory latency is not worse than upstream's.** A 16-byte line is 8 words from this SDRAM. With `sdram_ctrl` at 100 MHz that is
-about 6 + 8 clocks in an open row and 5 more in a closed one, plus the clock crossing: 0.2 to 0.25 µs **[E]**. Upstream measured
-0.27 µs for a line through the Xilinx controller on DDR3 **[U]**. Bandwidth is lower, but the display needs only 36 MB/s in
-mode 13h **[U]** of the 200.
+**Memory latency is about a quarter worse than upstream's.** A 16-byte line is 8 words from this SDRAM. The adapter, `line_port`, takes
+0.30 to 0.50 µs for a lone read in simulation, 0.34 µs on average, with the PC at 40 MHz and the SDRAM at 100 MHz **[M]**. Upstream
+measured 0.27 µs for a line through the Xilinx controller on DDR3 **[U]**. (The first version of this report expected 0.2 to 0.25 µs.) In
+CPU clocks it is still the better ratio: 14 at 40 MHz against 27 at 100 MHz. Two things could shorten it: hand over the line while its
+last words are still coming, and keep a row open in each bank. Bandwidth is lower too, but the display needs only 36 MB/s in mode 13h
+**[U]** of the 200.
 
 ## What boots today
 
@@ -115,19 +125,31 @@ Upstream's whole PC, unchanged (x87, 128 MB, 128 KB of L2, DDR3 model), runs in 
 - FreeDOS 1.3 boots from an emulated SD card: kernel, HimemX, then the FreeCom shell working through its startup file after 160 million
   clocks. The run ended there, before a prompt. It took 17 minutes for 3 seconds of PC time
 
-This shows the starting point is sound. It says nothing yet about a build without x87, with 32 MB, or on the ECP5.
+This shows the starting point is sound.
+
+**Step 1 of the plan is done:** the lean PC without x87, with 30 MB and the video memory in one 32 MB SDRAM, a 64 KB L2 and `sdram_ctrl`
+behind our adapter, at 40 MHz, in Verilator **[M]**:
+
+- upstream's BIOS disk test ends with PASS
+- FreeDOS 1.3 boots to its prompt and runs `ver` and `mem`, typed over the serial keyboard; `mem` shows 30,720 KB (`sim/freedos.sh`)
+- our own tests pass: x87 detection, instruction lengths and faults (`sim/tests/nofpu.S`), the memory map (`sim/tests/memmap.S`), random
+  traffic through the SDRAM adapter (`sim/unit.sh`)
+- the SDRAM model, which checks the chip's timing rules, reported no error in any run
+
+Not covered by it: block RAM that behaves differently on the ECP5 when one address is read and written at once (see the port list below),
+the board's pins and clocks, and any game.
 
 ## What the port consists of
 
 1. **Board top** (new, replaces `arty_pc_top.v`): PLLs, resets, pins, `USRMCLK` for the flash. All needed clocks exist: 40, 100 and
    12 MHz from one PLL; 28.33 MHz pixels with a 141.7 MHz shift clock, and 25.0 / 125 MHz (0.7 % under the VGA standard), from two others.
-2. **SDRAM adapter** (new, small): upstream's cache asks for whole 128-bit lines with byte masks through one port
+2. **SDRAM adapter** (`rtl/mem/line_port.sv`, **done**, ~1,000 cells, 108 to 128 MHz where it needs 100): upstream's cache asks for whole 128-bit lines with byte masks through one port
    (`ddr3_lite_app.v` is the example to follow). `sdram_ctrl` from `../pccfpga` already has byte masks and streams a row.
    The cache's memory side reached 78 MHz when asked for 45 **[M]**, so it needs a clock crossing to the SDRAM's 100 MHz.
 3. **Address map:** framebuffer at 128 MB and VGA memory at 144 MB move below 32 MB; the BIOS constant `CFG_MAX_MEM_MB`
-   follows. About 29 MB stay for DOS.
+   follows. 30 MB stay for the PC, 1.75 MB for the framebuffer, 256 KB for the VGA. **Done.**
 4. **Picture:** upstream's 8-bit RGB with syncs into `dvi_out`.
-5. **CPU without x87.**
+5. **CPU without x87. Done.**
 6. **Yosys fixes,** all found by the runs above: Xilinx primitives (`CARRY4`, `LUT6`: a portable branch is already there), a ROM
    forced into LUT RAM, three RAMs whose read-during-write order ECP5 does not define (palette, disk sector buffer, network card).
    The first two were declared collision-free for the size measurement; the port has to prove that or add a bypass.
@@ -135,6 +157,20 @@ This shows the starting point is sound. It says nothing yet about a build withou
 
 From `../pccfpga`: `sdram_ctrl`, `sdram_pads`, `dvi_out`, `tmds_*`, `gpdi_out`, `fifo_async`, `reset_sync`, `pll_core`, the pin file. MIT,
 the same author, and proven on this board at 100 MHz.
+
+## Keyboard
+
+Every source ends in open486's keyboard device, which takes ordinary scan codes, so the PC itself does not change.
+
+1. **Serial, for first light:** the bytes of the board's USB serial port are typed as keys (`UART_KBD`, already used by the simulation).
+   A terminal sends no key releases, so this is for the BIOS and DOS commands, not for games.
+2. **USB on US2:** open486 has its own USB host, for low-speed (1.5 Mbit/s) devices only. The keyboards at hand are all full speed
+   (12 Mbit/s), and neither the host nor most keyboards can change that, so the host has to learn full speed: a 48 MHz clock (its line
+   layer is prepared for that), a full-speed device recognised, a start-of-frame packet every millisecond, packets of up to 64 bytes.
+   QMK keyboards suit it well: their first interface speaks the "boot" format with 8-byte reports, the one the host reads. Upstream's
+   testbench for the host can be extended, so most of this is testable without the board. Fallback: a low-speed keyboard, e.g.
+   Logitech K290. To check first: whether US2 gives a keyboard 5 V.
+3. **Bluetooth through the ESP32,** later: see below.
 
 ## The ESP32
 
@@ -153,8 +189,8 @@ The FPGA must keep the ESP32 off the SD pins: hold it in reset (`wifi_en`) at fi
 | Risk | How likely, how bad | What to do |
 |---|---|---|
 | Too little logic left: runs take 15 minutes and more, some do not route | certain / medium | start from the lean build, add blocks back only when there is room. Look for savings in the CPU's memory unit. Last resort: z486's CPU, ~9k cells smaller |
-| The clock stays near 40 MHz | medium / low: still a playable 486 | register the cache RAM outputs, then follow the worst paths |
-| Core 3 has no "no x87" mode | certain / small | `CR0.EM` forced on gives a clean "no coprocessor" fault, but programs that probe with `FNINIT` / `FNSTSW` without a handler need a quiet reply. Core 2 has such a mode to copy |
+| The clock stays at 36 to 40 MHz | medium / low: still a playable 486 | try Diamond for comparison, register the cache RAM outputs, then follow the worst paths |
+| ~~Core 3 has no "no x87" mode~~ | solved in step 1 | `patches/0001`: x87 instructions do nothing and probes find no x87; with `CR0.EM` they fault, for emulators |
 | Core 3 skips segment limit checks on data **[U]** | certain / small for DOS | a DOS extender or game that relies on the fault may misbehave. Windows 95 can hang on it. Upstream has the fix on its list |
 | The monitor refuses 70 Hz modes over DVI | possible / medium | test early with a pattern: 640x400 and 720x400 at 70 Hz. Fallback: 8-dot text, or a 60 Hz mode from a line buffer |
 | Upstream moves fast (100 MHz support and a floppy drive landed today) | certain / medium | keep our changes few and separate, and merge often |
@@ -165,10 +201,11 @@ The FPGA must keep the ESP32 off the SD pins: hold it in reset (`wifi_en`) at fi
 Each step ends with something that can be seen or tested.
 
 1. **SoC in simulation as it will be built:** no x87, 32 MB map, 64 KB L2, `sdram_ctrl` with the SDRAM model of `../pccfpga` behind the
-   adapter. Done when upstream's disk test passes and FreeDOS boots.
-2. **First light:** board top, BIOS from flash, 40 MHz, picture. Done when the BIOS screen shows on the monitor. Keyboard over
+   adapter. Done when upstream's disk test passes and FreeDOS boots. **Done,** see [What boots today](#what-boots-today).
+2. **First light:** board top, BIOS from flash, 36 to 40 MHz, picture. Done when the BIOS screen shows on the monitor. Keyboard over
    the USB serial port (`UART_KBD`), so that no input hardware is needed yet.
-3. **DOS from the SD card,** a USB keyboard on US2. Done when a real-mode game plays.
+3. **DOS from the SD card,** a full-speed USB keyboard on US2 (the host extended and tested in simulation first). Done when a real-mode
+   game plays.
 4. **Sound:** Sound Blaster and OPL3 on the jack. Done when a protected-mode game (Doom) plays with music.
 5. **Mouse:** second USB port on GPIO, or the ESP32.
 6. **Speed:** cut worst paths, try for 50 MHz and more.

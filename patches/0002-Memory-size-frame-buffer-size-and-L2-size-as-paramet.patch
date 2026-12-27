@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Sat, 26 Dec 2026 20:08:03 -0800
+Subject: [PATCH 2/3] Memory size, frame buffer size and L2 size as parameters
+
+pc_soc: RAM_MB, VRAM_KB, L2_IDX_BITS; BIOS: MEM_MB; mkbootcfg.py: --mem-mb
+and --no-fpu. The defaults are what was there before. Above RAM_MB there
+is nothing: reads answer all ones, writes are lost.
+---
+ bios/sys/Makefile       |  3 ++-
+ bios/sys/inc/config.inc |  2 ++
+ hw/rtl/port/mem_map.v   |  6 ++++--
+ hw/rtl/top/pc_soc.v     |  9 ++++++---
+ tools/mkbootcfg.py      | 16 ++++++++++------
+ 5 files changed, 24 insertions(+), 12 deletions(-)
+
+diff --git a/bios/sys/Makefile b/bios/sys/Makefile
+index f695f2d..d135c3b 100644
+--- a/bios/sys/Makefile
++++ b/bios/sys/Makefile
+@@ -7,6 +7,7 @@ ROOT  := ../..
+ B     := $(ROOT)/build/rom/sys
+ VERSION ?= 0.2.5
+ LOG   ?= 0
++MEM_MB ?= 128
+ SRCS  := $(wildcard *.S inc/*.inc)
+ 
+ all: $(B)/sysbios.bin
+@@ -20,7 +21,7 @@ $(B)/version.inc: Makefile
+ 	printf '.macro VERSION_STR\n.ascii "$(VERSION)"\n.endm\n' > $@
+ 
+ $(B)/sysbios.bin: $(SRCS) sysbios.ld $(B)/font8x8.bin $(B)/version.inc $(ROOT)/tools/mkrom.py
+-	as --32 -I . -I inc -I $(B) --defsym LOG=$(LOG) -o $(B)/sysbios.o sysbios.S
++	as --32 -I . -I inc -I $(B) --defsym LOG=$(LOG) --defsym CFG_MAX_MEM_MB=$(MEM_MB) -o $(B)/sysbios.o sysbios.S
+ 	ld -m elf_i386 -T sysbios.ld -Map $(B)/sysbios.map -o $(B)/sysbios.elf $(B)/sysbios.o
+ 	objcopy -O binary $(B)/sysbios.elf $(B)/sysbios.raw
+ 	python3 $(ROOT)/tools/mkrom.py $(B)/sysbios.raw -o $@ --size 65536 --system
+diff --git a/bios/sys/inc/config.inc b/bios/sys/inc/config.inc
+index 0557e52..ec5fdd4 100644
+--- a/bios/sys/inc/config.inc
++++ b/bios/sys/inc/config.inc
+@@ -8,5 +8,7 @@
+ # (Decided by the user, 19 Nov 2026; POST runs in place only if no reset happens.)
+ 
+         .set CFG_EBDA_SEG,  0x9FC0      # 1 KB EBDA at 639 KB
++        .ifndef CFG_MAX_MEM_MB          # (another size: as --defsym, bios/sys/Makefile's MEM_MB)
+         .set CFG_MAX_MEM_MB, 128        # memory never reported above this (the board's DDR3 above
+                                         # 128 MB is the ASVGA framebuffer, mapped at 0xE0000000)
++        .endif
+diff --git a/hw/rtl/port/mem_map.v b/hw/rtl/port/mem_map.v
+index 7e50823..6f56bac 100644
+--- a/hw/rtl/port/mem_map.v
++++ b/hw/rtl/port/mem_map.v
+@@ -5,7 +5,7 @@
+ //   00000000-0009FFFF  RAM            -> DDR3, same address
+ //   000A0000-000BFFFF  VGA memory     -> the VGA port (byte address as given)
+ //                      (H1) A0000-AFFFF while win_en: the ASVGA bank window -> DDR3 08000000 + win_bank x 64 KB
+-//   000C0000-07FFFFFF  RAM            -> DDR3, same address (BIOS images at C0000 / F0000 included)
++//   000C0000-07FFFFFF  RAM            -> DDR3, same address (BIOS images at C0000 / F0000 included), up to RAM_MB
+ //   E0000000-E0FFFFFF  linear frame buffer (ASVGA) -> DDR3 08000000-08FFFFFF
+ //                      (MMV = 1: E0FFF000-E0FFFFFF -> the VGA port too: the blitter's registers, address as given)
+ //   FFFF0000-FFFFFFFF  reads: the BIOS at F0000-FFFFF (the reset vector's alias, as on a PC); writes ignored
+@@ -15,6 +15,7 @@
+ // A burst that crosses a 64 KB boundary (the regions' granularity) - e.g. a code fetch at 9FFF4h, a 3-dword write at
+ // BFFF8h - is split into single beats, each sent to its own region. Our masters' bursts are at most 4 beats.
+ module mem_map #(
++    parameter RAM_MB = 128,                     // RAM ends here; reads above it answer all ones (1 to 128)
+     parameter MMV = 0                           // 1 (core 3, bus75): E0FFF000-E0FFFFFF (the blitter's / hardware cursor's
+                                                 // registers) go to the device port as well (pc_soc takes them there)
+ )(
+@@ -61,7 +62,8 @@ localparam T_DDR = 2'd0, T_VGA = 2'd1, T_NONE = 2'd2;
+ 
+ // region and DDR3 address of a byte address (wr: the access is a write - the BIOS alias is read-only)
+ function [1:0] region(input [31:0] a, input wr);
+-    if (a[31:27] == 5'd0)       region = (a[26:17] == 10'd5 && !(win_en && !a[16])) ? T_VGA : T_DDR;  // A0000-BFFFF: VGA
++    if (a[31:27] == 5'd0 && { 1'b0, a[26:20] } >= RAM_MB[7:0]) region = T_NONE;
++    else if (a[31:27] == 5'd0)  region = (a[26:17] == 10'd5 && !(win_en && !a[16])) ? T_VGA : T_DDR;  // A0000-BFFFF: VGA
+     else if (MMV != 0 && a[31:12] == 20'hE0FFF) region = T_VGA;
+     else if (a[31:24] == 8'hE0) region = T_DDR;
+     else if (a[31:16] == 16'hFFFF && !wr) region = T_DDR;
+diff --git a/hw/rtl/top/pc_soc.v b/hw/rtl/top/pc_soc.v
+index 8a95c73..fde4ed5 100644
+--- a/hw/rtl/top/pc_soc.v
++++ b/hw/rtl/top/pc_soc.v
+@@ -25,6 +25,9 @@ module pc_soc #(
+     parameter CFG_INIT       = "",              // boot_config table (tools/mkbootcfg.py)
+     parameter CLKS_PER_BIT   = 434,
+     parameter BOOT_FLASH     = 0,               // 1: the BIOS comes from the SPI flash (spi_*), not ROM_INIT
++    parameter RAM_MB         = 128,             // the PC's memory
++    parameter VRAM_KB        = 16320,           // the SVGA frame buffer (core 3)
++    parameter L2_IDX_BITS    = 0,               // L2 lines, log2 (16 bytes each); 0: by the build defines
+     parameter CLK_HZ         = 50_000_000,      // the system clock (clk): every peripheral that counts time in clocks
+     parameter HB_CYCLES      = 50000000,        // debug_monitor hang-locator period
+     parameter APP_ADDR_WIDTH = 28
+@@ -978,7 +981,7 @@ assign bm_readdatavalid = mq_readdatavalid;
+ assign bm_readdata      = mq_readdata;
+ 
+ // the memory map: RAM / BIOS / frame buffer -> DDR3; A0000-BFFFF and the cursor's registers -> the device port
+-mem_map #(.MMV(1)) bus (
++mem_map #(.RAM_MB(RAM_MB), .MMV(1)) bus (
+     .clk(clk_cpu), .rst_n(c_rst_n), .win_en(x_win_en[1]), .win_bank(x_win_b2),
+     .m_address(mq_address), .m_byteenable(mq_byteenable), .m_burstcount(mq_burstcount),
+     .m_read(mq_read && !mm_hit), .m_write(mq_write && !mm_hit), .m_writedata(mq_writedata),
+@@ -1145,7 +1148,7 @@ wire        ddr_rst_n = rst_n;
+ wire        ddr_wc_en = !wc_disable;
+ `endif
+ 
+-ddr3_bridge #(.APP_ADDR_WIDTH(APP_ADDR_WIDTH), .L2(L2_ON), .L2_IDX_BITS(L2_IB)) ddr (
++ddr3_bridge #(.APP_ADDR_WIDTH(APP_ADDR_WIDTH), .L2(L2_ON), .L2_IDX_BITS(L2_IDX_BITS != 0 ? L2_IDX_BITS : L2_IB)) ddr (
+     .clk              (ddr_clk),
+     .rst_n            (ddr_rst_n),
+     .wc_en            (ddr_wc_en),
+@@ -1353,7 +1356,7 @@ wire [23:0] asvga_start;
+ // (D3 H3, docs/DIRECTDRAW.md section 7) video memory reported to the VBE BIOS and the driver: core 3 the whole
+ // 16 MB window less its last 64 KB (the blitter's register page is the last 4 KB); core 2 keeps 2 MB
+ `ifdef CORE3
+-localparam [15:0] VRAM_64K = 16'd255;
++localparam [15:0] VRAM_64K = VRAM_KB / 64;
+ `else
+ localparam [15:0] VRAM_64K = 16'd32;
+ `endif
+diff --git a/tools/mkbootcfg.py b/tools/mkbootcfg.py
+index e93c6a6..2c55959 100644
+--- a/tools/mkbootcfg.py
++++ b/tools/mkbootcfg.py
+@@ -41,7 +41,7 @@ def cd_crc(name):
+ 
+ 
+ def cmos_image(date, fdd_type=0, hd=None, boot_floppy=False, quick=False, hd_bits=False, cd_off=False, cd_disc=None,
+-               cd_first=False, fd_disk=None, order=0):
++               cd_first=False, fd_disk=None, order=0, mem_mb=128, fpu=True):
+     """128 bytes. hd = (cylinders, heads, spt) or None; cd_disc = (name, sectors) or None."""
+     c = [0] * 128
+     c[0x00] = 0x00                      # seconds
+@@ -56,9 +56,11 @@ def cmos_image(date, fdd_type=0, hd=None, boot_floppy=False, quick=False, hd_bit
+     c[0x0D] = 0x80                      # reg D: battery ok
+     c[0x10] = fdd_type << 4             # floppy A type (0 none, 4 = 1.44M)
+     c[0x12] = 0xF0 if hd else 0x00      # hard disk 0 type: F = extended (0x19)
+-    c[0x14] = 0x0F if fdd_type else 0x0E  # equipment: VGA, x87 coprocessor, (floppy present)
++    c[0x14] = (0x0D if fdd_type else 0x0C) | (0x02 if fpu else 0x00)  # equipment: VGA, x87 coprocessor, (floppy present)
++    ext_kb = (min(mem_mb, 64) - 1) * 1024
++    above16 = max(mem_mb - 16, 0) * 16
+     c[0x15], c[0x16] = 0x80, 0x02       # base memory 640 KB
+-    c[0x17], c[0x18] = 0x00, 0xFC       # memory above 1 MB in KB (capped at 63 MB)
++    c[0x17], c[0x18] = ext_kb & 0xFF, ext_kb >> 8       # memory above 1 MB in KB (capped at 63 MB)
+     if hd:
+         cyl, heads, spt = hd
+         c[0x19] = 0x2F                  # extended type 47 (user defined)
+@@ -71,9 +73,9 @@ def cmos_image(date, fdd_type=0, hd=None, boot_floppy=False, quick=False, hd_bit
+     c[0x2D] = 0x20 if boot_floppy else 0x00
+     s = sum(c[0x10:0x2E]) & 0xFFFF
+     c[0x2E], c[0x2F] = s >> 8, s & 0xFF
+-    c[0x30], c[0x31] = 0x00, 0xFC       # memory above 1 MB (copy)
++    c[0x30], c[0x31] = ext_kb & 0xFF, ext_kb >> 8       # memory above 1 MB (copy)
+     c[0x32] = bcd(date.year // 100)     # century
+-    c[0x34], c[0x35] = 0x00, 0x07       # memory above 16 MB in 64 KB: 112 MB -> 128 MB total
++    c[0x34], c[0x35] = above16 & 0xFF, above16 >> 8     # memory above 16 MB in 64 KB: 112 MB -> 128 MB total
+     c[0x37] = bcd(date.year // 100)     # PS/2 century
+     if hd:
+         cyl, heads, spt = hd
+@@ -142,6 +144,8 @@ def main(argv=None):
+                     help="BIOS Setup's boot order 'CD-ROM, Hard disk' set in CMOS (simulations)")
+     ap.add_argument("--fd-disk", help="BIOS Setup's floppy disk NAME set in CMOS (simulations)")
+     ap.add_argument("--boot-order", type=int, default=0, choices=range(6), help="BIOS Setup's boot order (simulations)")
++    ap.add_argument("--mem-mb", type=int, default=128, help="the PC's memory in MB (up to 128)")
++    ap.add_argument("--no-fpu", action="store_true", help="the CPU has no x87")
+     a = ap.parse_args(argv)
+     cd_disc = None
+     if a.cd_disc:
+@@ -156,7 +160,7 @@ def main(argv=None):
+             ap.error("--hd out of range")
+ 
+     entries = []
+-    for i, v in enumerate(cmos_image(a.date, hd=hd, quick=a.quick_boot, hd_bits=a.hd_size_bitstream,
++    for i, v in enumerate(cmos_image(a.date, mem_mb=a.mem_mb, fpu=not a.no_fpu, hd=hd, quick=a.quick_boot, hd_bits=a.hd_size_bitstream,
+                                          cd_off=a.cd_off, cd_disc=cd_disc, cd_first=a.boot_cd_first,
+                                          fd_disk=a.fd_disk, order=a.boot_order)):
+         entries.append((DEV_RTC, i, v))
