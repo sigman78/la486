@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Copy files to the PC's disk over the serial cable. The PC has to be at its DOS prompt.
+"""Copy files to the PC's disk over the serial cable, or from it. The PC has to be at its DOS prompt.
 
     tools/send.py FILE... 'C:\\GAMES\\DOOM'     files, or folders with all that is in them; the target folder is made if missing
+    tools/send.py --get 'C:\\GAMES\\DOOM\\DOOM00.PCX'... FOLDER     the other way: files from the PC into a folder here
     tools/send.py --install                    put the receiver on the disk (once): types a small loader, sends RECV.COM through it
     --force    replace files that are there    --quit    end the receiver afterwards, back to the prompt (it ends by itself after two minutes)
 
@@ -200,6 +201,28 @@ def send_file(line, path, there, force):
     print(f"\r{there}: {len(data)} bytes in {time.monotonic() - start:.0f} s, read back and compared" + " " * 24)
 
 
+def get_file(line, there, folder, force):
+    path = os.path.join(folder, there.replace("/", "\\").split("\\")[-1])
+    if os.path.exists(path) and not force:
+        raise Failed(f"{path} is there already (--force replaces it)")
+    start = time.monotonic()
+    told = line.do(there, "V", there.encode("ascii"), 60.0)
+    size, data = int(told[8:], 16), b""
+    while len(data) < size:
+        status, piece = line.ask("R", struct.pack("<I", len(data)) + there.encode("ascii"))
+        if status == 0xFE:
+            raise Failed("the RECV.COM on the PC cannot send files yet. Replace it: send.py --install --quit")
+        if status or not piece:
+            raise Failed(f"{there}: {ERRORS.get(status, f'DOS error {status}') if status else 'shorter than it was'}")
+        data += bytes.fromhex(piece)
+        print(f"\r{there}: {len(data) * 100 // size} %   ", end="", flush=True)
+    if told != f"{binascii.crc32(data):08X}{len(data):08X}":
+        raise Failed(f"{there}: what arrived is not what is on the disk")
+    with open(path, "wb") as f:
+        f.write(data)
+    print(f"\r{there}: {size} bytes in {time.monotonic() - start:.0f} s, compared, now {path}")
+
+
 def hello(line, tries=1):
     """Is RECV.COM running? One byte that is no key: whatever else runs there does not notice it."""
     for _ in range(tries):
@@ -213,13 +236,21 @@ def hello(line, tries=1):
 
 def find(line, tries):
     """RECV.COM as it is at the start, or as a run before this one left it."""
-    if hello(line, tries):
-        return True
-    line.speed(True)
-    if hello(line, 2):
-        return True
-    line.speed(False)
-    return False
+    if not hello(line, tries):
+        line.speed(True)
+        if not hello(line, 2):
+            line.speed(False)
+            return False
+    # A number that it has just seen is a repeated question to it: it answers as before and does nothing. The run before this one may
+    # have ended with the number that this one starts with. "S" is no command, it only makes a number of ours the last one.
+    for _ in range(2):
+        try:
+            line.ask("S", seconds=0.5, tries=2)
+            break
+        except Failed:
+            line.number += 1
+    line.again = 0
+    return True
 
 
 def go_fast(line):
@@ -274,6 +305,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("what", nargs="*", metavar="FILE... TARGET")
     p.add_argument("--install", action="store_true")
+    p.add_argument("--get", action="store_true")
     p.add_argument("--force", action="store_true")
     p.add_argument("--quit", action="store_true")
     p.add_argument("--port", default="/dev/ttyUSB0")
@@ -283,8 +315,10 @@ def main():
     a = p.parse_args()
     if len(a.what) == 1 or not (a.what or a.install or a.quit):
         p.error("files and a target folder, or --install")
+    if a.get and (a.install or not a.what or not os.path.isdir(a.what[-1])):
+        p.error("--get takes files on the PC and a folder here")
     try:
-        folders, files = collect(a.what[:-1], a.what[-1]) if a.what else ([], [])
+        folders, files = collect(a.what[:-1], a.what[-1]) if a.what and not a.get else ([], [])
         # fpga-lease, where it is installed, hands a board that several people or programs share to one of them at a time
         if a.port.startswith("/dev/ttyUSB") and shutil.which("fpga-lease") and subprocess.run(["fpga-lease", "guard"]).returncode:
             raise Failed("the board is somebody else's now")
@@ -306,6 +340,8 @@ def main():
             line.do(f, "M", f.encode("ascii"), fine=(0, 5, 0x50))          # 5: it is there
         for path, there in files:
             send_file(line, path, there, a.force)
+        for there in a.what[:-1] if a.get else []:
+            get_file(line, there, a.what[-1], a.force)
         if line.again:
             print(f"{line.again} blocks had to be sent again")
         if a.quit:

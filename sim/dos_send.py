@@ -150,6 +150,7 @@ class PC:
                 full = getattr(self, "room", 1 << 30) < cx
                 self.room = getattr(self, "room", 1 << 30) - cx
                 self.files[bx].write(self.at(dx, 0 if full else cx)); end(0 if full else cx)
+        elif ax == 0x4200: self.files[bx].seek(cx << 16 | dx); end(dx)
         elif ah == 0x3F: d = self.files[bx].read(cx); self.to(dx, d); end(len(d))
         elif ax == 0x5701:
             if bx not in self.files: end(e=6)
@@ -268,6 +269,26 @@ else:
         os.write(pc.slave, b"\x76"); time.sleep(3.3); os.write(pc.slave, b"\x76"); time.sleep(1.0)
         check(getattr(pc, "result", None) == 0 and "done" in pc.screen and pc.cmd == 0x47, "Esc ends the receiver")
         os.remove(D + "/c/RECV.COM"); code, text, _ = send(pc, T + "/game.exe", "C:\\G", rate=QUICK); check(code == 1 and "--install" in text, "without RECV.COM: " + text)
+    if case.startswith("get"):                           # files from the PC, through the keyboard path or the port; some answers get lost
+        fast = case == "getfast"
+        if fast: pc.stop = True; pc.thread.join(); pc = PC(D + "/c", **FAST, port=True, deaf=16)
+        else: pc.deaf = 5
+        os.mkdir(D + "/c/G"); os.mkdir(D + "/here"); shot = D + "/c/G/DOOM00.PCX"
+        open(shot, "wb").write(bytes(range(256)) * 4 + random.randbytes(60_000 if fast else 3000)); open(D + "/c/G/EMPTY", "wb").close()
+        code, text, _ = send(pc, "--get", "C:\\G\\DOOM00.PCX", "C:\\G\\EMPTY", D + "/here", rate=QUICK)
+        check(code == 0 and same(shot, D + "/here/DOOM00.PCX") and same(D + "/c/G/EMPTY", D + "/here/EMPTY"), f"{case}: a file from the PC and an empty one: {text}")
+        check(pc.ctl == (3 if fast else 0), "at the rate that it should be")
+        pc.deaf = 0
+        code, text, _ = send(pc, "--get", "C:\\G\\DOOM00.PCX", D + "/here", rate=QUICK); check(code == 1 and "--force" in text, "a file that is here stays: " + text)
+        code, text, _ = send(pc, "--get", "C:\\G\\DOOM01.PCX", D + "/here", rate=QUICK)
+        check(code == 1 and "not found" in text and not os.path.exists(D + "/here/DOOM01.PCX"), "one that is not on the PC: " + text)
+        code, text, _ = send(pc, T + "/game.exe", "C:\\G", rate=QUICK); check(code == 0 and same(T + "/game.exe", D + "/c/G/GAME.EXE"), "sending still works after it")
+        import send as tool                              # a run whose first number is the last one's: RECV.COM takes that for a repeated question
+        line = tool.Line(pc.port, QUICK); tool.find(line, 2); line.ask("V", b"C:\\G\\EMPTY"); last = line.number
+        line = tool.Line(pc.port, QUICK); line.number = last - 1; tool.find(line, 2)
+        try: got = line.ask("V", b"C:\\G\\DOOM00.PCX", 1.0, 3)
+        except tool.Failed as e: got = (str(e), "")
+        check(got[0] == 0 and int(got[1][8:] or "0", 16) == os.path.getsize(shot), f"a run that starts with the last one's number gets its own answer: {got}")
 if case.startswith("fast"):
     pc.stop = True; pc.thread.join(); pc = PC(D + "/c", **FAST, port=True, dull=case == "fastdull", spoil=50021 if case == "fastspoiled" else 0, deaf=16 if case == "fastspoiled" else 0)
     open(T + "/big.dat", "wb").write(random.randbytes(200_000) + b"\xfc\xfd\xfb\x76\0" * 2000)

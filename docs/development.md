@@ -101,6 +101,10 @@ it on the card. On a card without it, `tools/send.py --install` types a small lo
 1.8 MB took 12 seconds on the board, reading back included.
 Without it the bytes go the keyboard's way, at 0.8 KB a second.
 
+`tools/send.py --get 'C:\GAMES\DOOM\DOOM00.PCX' .` fetches files from the PC. A card made before that command existed needs the new `RECV.COM`
+first: `tools/send.py --install --quit`. This is also the way to a screenshot from the board: Doom started with `-devparm` writes one
+to its folder when F1 is pressed.
+
 ## Repeat the measurements
 
 ```bash

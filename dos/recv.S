@@ -1,5 +1,5 @@
-# RECV.COM: takes files from the computer on the other end of the serial cable and writes them to the disk. tools/send.py is
-# the other half and describes how the two talk.
+# RECV.COM: takes files from the computer on the other end of the serial cable and writes them to the disk, or sends files back.
+# tools/send.py is the other half and describes how the two talk.
 #
 # Bytes come in through the keyboard controller: the board types every byte of the serial port as a scan code (UART_KBD). With the
 # controller's translation and its interrupt off they can be read as they are, one in 1.2 ms. A key on a real keyboard in the
@@ -11,6 +11,7 @@
     .text
     .global _start
     .equ MAX, 8192
+    .equ PIECE, 512                             # of a file that is read, in one answer
     .equ PORT, 0x208
     .equ SOF, 0xFC                              # a frame starts; ESC: the next byte has bit 5 flipped
     .equ ESC, 0xFD
@@ -201,6 +202,34 @@ c_verify:                                       # path -> CRC-32 and size of wha
     call close
     pop ax
     ret
+c_read:                                         # offset (4), path -> up to PIECE bytes from there, as digits; none: the end
+    call close
+    mov di, offset answer + 6
+    mov dx, offset buf + 4
+    mov ax, 0x3D00
+    int 0x21
+    jc 9f
+    mov [handle], ax
+    mov bx, ax
+    mov dx, [buf]
+    mov cx, [buf + 2]
+    mov ax, 0x4200
+    int 0x21
+    jc 8b
+    mov dx, offset buf
+    mov cx, PIECE
+    mov ah, 0x3F
+    int 0x21
+    jc 8b
+    mov cx, ax
+    jcxz 2f
+    mov si, offset buf
+1:  lodsb
+    call hex
+    loop 1b
+2:  call close
+    xor al, al
+9:  ret
 c_fast:                                         # 1: the port at the old rate, 3: fast. Until a frame arrives it is on trial
     mov di, offset answer + 6
     mov dx, PORT + 1
@@ -511,6 +540,7 @@ commands:
     .byte 'C'; .word c_close
     .byte 'V'; .word c_verify
     .byte 'K'; .word c_kill
+    .byte 'R'; .word c_read
     .byte 'F'; .word c_fast
     .byte 'X'; .word c_exit
     .byte 0
@@ -532,7 +562,7 @@ frame_sp: .space 2
 saved:    .space 2
 head:     .space 4
 digits:   .space 2
-answer:   .space 40
+answer:   .space 2 * PIECE + 16
     .balign 4
 sum:      .space 4
 table:    .space 1024
