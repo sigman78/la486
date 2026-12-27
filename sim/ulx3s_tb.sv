@@ -1,0 +1,130 @@
+// Simulation of the whole board: rtl/top/ulx3s_pc.sv with the SDRAM chip on its pins, a monitor on the HDMI connector and
+// a computer on the serial port. Only the ECP5's PLLs, clock switches and DDR outputs are models (ecp5_cells.sv).
+//
+//   +ms=N         stop after N ms (default 1500)
+//   +see_from=N   the monitor is switched on at N ms (default 0; it costs speed)
+//   +keys=FILE    lines "<ms to wait> <byte, hex>": sent over the serial port
+//   +reset_at=N   FIRE1 is pressed at N ms, for half a millisecond
+//   +hz70         switch 1 is on: 70 Hz modes as a VGA sends them
+//   +every=N      a picture every N ms; one more at the end, and one when the format changes
+`timescale 1ns/1ps
+module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
+    logic clk_25mhz = 1'b0;
+    always #20 clk_25mhz = !clk_25mhz;
+
+    logic [3:0]  sw  = 4'b0000;
+    initial if ($test$plusargs("hz70")) sw[0] = 1'b1;
+    logic [6:0]  btn = 7'b0000001;                         // PWR's pin has a pull-up
+    logic [7:0]  led;
+    logic [3:0]  gpdi_dp;
+    logic        ftdi_txd = 1'b1, ftdi_rxd;
+    logic        sdram_clk, sdram_cke, sdram_csn, sdram_rasn, sdram_casn, sdram_wen, wifi_gpio0;
+    logic [1:0]  sdram_ba, sdram_dqm;
+    logic [12:0] sdram_a;
+    wire  [15:0] sdram_d;
+
+    ulx3s_pc #(.SOFT_RST_BITS(SOFT_RST_BITS)) board (.*);
+
+    // ---- the SDRAM ------------------------------------------------------------------------------
+    // The chip answers 5.4 ns after its clock and holds that for 2.7 ns after the next edge. The way out of the FPGA and back
+    // in takes about 2 ns each; both are added on the way back here. Between two answers the pins show rubbish.
+    localparam real PADS = 4.0, T_OH = 2.7, T_AC = 5.4;
+    logic [15:0] chip_dq, pins_dq;
+    logic        chip_oe, pins_oe = 1'b0;
+    int unsigned errors;
+    logic        off = 1'b1;
+    initial #100 off = 1'b0;
+    sdram_model #(.REF_WINDOW(32), .T_REF_NS(250_000.0)) sdram (
+        .clk(sdram_clk), .power_off(off), .cke(sdram_cke), .csn(sdram_csn), .rasn(sdram_rasn), .casn(sdram_casn), .wen(sdram_wen),
+        .ba(sdram_ba), .a(sdram_a), .dqm(sdram_dqm), .dq_i(sdram_d), .dq_i_oe(board.pads.oe_pad),
+        .dq_o(chip_dq), .dq_o_oe(chip_oe), .errors
+    );
+    always @(posedge sdram_clk) begin
+        #(PADS + T_OH) pins_dq = 16'($urandom);
+        #(T_AC - T_OH) pins_dq = chip_dq; pins_oe = chip_oe;
+    end
+    assign sdram_d = pins_oe ? pins_dq : 16'bz;
+    // what a chip holds after power-on: anything
+    initial for (int i = 0; i < 1 << 24; i++) sdram.mem[i] = 16'((i * 40503) >> 7) ^ 16'hA5C3;
+
+    // ---- the computer on the serial port ----------------------------------------------------------
+    localparam real BIT = 1.0e9 / 115_200.0;
+    int  console, heard = 0;
+    byte unsigned c;
+    initial console = $fopen("console.txt", "wb");
+    always @(negedge ftdi_rxd) begin
+        #(BIT * 1.5);
+        for (int i = 0; i < 8; i++) begin c[i] = ftdi_rxd; #(BIT); end
+        if (!ftdi_rxd) $display("[serial] %0.3f ms: no stop bit", $realtime / 1.0e6);
+        $fwrite(console, "%c", c); $fflush(console); heard++;
+    end
+
+    string name;
+    int    keys, wait_ms, key;
+    initial if ($value$plusargs("keys=%s", name)) begin
+        keys = $fopen(name, "r");
+        if (keys == 0) $fatal(1, "no %s", name);
+        while ($fscanf(keys, "%d %h", wait_ms, key) == 2) begin
+            #(wait_ms * 1.0e6);
+            ftdi_txd = 1'b0; #(BIT);
+            for (int i = 0; i < 8; i++) begin ftdi_txd = key[i]; #(BIT); end
+            ftdi_txd = 1'b1; #(BIT * 2);
+        end
+    end
+
+    // ---- the monitor --------------------------------------------------------------------------------
+    logic watching = 1'b0;
+    dvi_monitor monitor (.tmds(gpdi_dp), .on(watching));
+
+    // What the PC sent, to compare: the same sum over the pixels, a frame at a time
+    longint sent = 0, sent_was [4] = '{default: 0};
+    logic   vs_was = 0;
+    int     n_same = 0, n_differ = 0, differ_after_first = 0, n_switch = 0, last_switch = 0;
+    always @(posedge board.clk_pix) begin
+        if (board.de) sent = {sent[62:0], sent[63] ^ sent[61] ^ sent[17]} ^ 64'({board.red, board.green, board.blue});
+        else if (board.vsync != vs_was) begin
+            if (sent != 0) begin for (int i = 3; i > 0; i--) sent_was[i] = sent_was[i-1]; sent_was[0] = sent; end
+            sent = 0;
+        end
+        vs_was = board.vsync;
+    end
+    always @(posedge board.restart) begin n_switch++; last_switch = monitor.frames; end
+    string format_seen = "";
+    always @(monitor.ended) begin
+        if (monitor.whole_hash != 0) begin
+            if (monitor.whole_hash == sent_was[0] || monitor.whole_hash == sent_was[1]) n_same++;
+            else begin n_differ++; if (monitor.frames > last_switch + 2) differ_after_first++; end
+        end
+        if (monitor.format != format_seen) begin format_seen = monitor.format; monitor.save($sformatf("new_%0d.ppm", monitor.frames)); end
+    end
+
+    int reset_at;
+    initial if ($value$plusargs("reset_at=%d", reset_at)) begin
+        #(reset_at * 1.0e6) btn[1] = 1'b1;
+        #0.5e6 btn[1] = 1'b0;
+    end
+
+    // ---- the run --------------------------------------------------------------------------------------
+    int ms = 1500, see_from = 0, every = 0;
+    logic [7:0] led_was = 0;
+    always @(led) if ((led ^ led_was) & 8'b11011010) begin
+        $display("[led] %0.3f ms: %b", $realtime / 1.0e6, led); led_was = led;
+    end
+    always @(posedge board.clk) if (board.pc.io_write && !board.pc.io_waitrequest && board.pc.io_address == 16'h0080)
+        $display("[post] %0.3f ms: %02x", $realtime / 1.0e6, board.pc.io_writedata[7:0]);
+    initial begin
+        void'($value$plusargs("ms=%d", ms)); void'($value$plusargs("see_from=%d", see_from)); void'($value$plusargs("every=%d", every));
+        if (every == 0) every = ms;
+        for (int t = 1; t <= ms; t++) begin
+            if (t > see_from) watching = 1'b1;
+            #1.0e6;
+            if (t % every == 0 && watching && monitor.frames > 0) monitor.save($sformatf("at_%0d.ppm", t));
+        end
+        $display("[tb] serial: %0d bytes. Clock switches: %0d", heard, n_switch);
+        $display("[tb] SDRAM model: %0d errors", errors);
+        $display("[tb] monitor: %0d pictures, %0d as sent, %0d not (%0d of them later than two pictures after a switch), %0d broken symbols, %0d odd lines, %0d unsteady clocks",
+                 monitor.frames, n_same, n_differ, differ_after_first, monitor.bad_symbols, monitor.odd_lines, monitor.unsteady);
+        if (errors == 0 && n_same > 0 && differ_after_first == 0) $display("[tb] RESULT: PASS"); else $display("[tb] RESULT: FAIL");
+        $finish;
+    end
+endmodule

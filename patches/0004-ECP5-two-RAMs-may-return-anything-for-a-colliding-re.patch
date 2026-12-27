@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Sat, 26 Dec 2026 21:34:09 -0800
+Subject: [PATCH 4/8] ECP5: two RAMs may return anything for a colliding read
+ (no_rw_check)
+
+Yosys would build the disk controller's sector buffer from flip-flops to
+define such a read. RAM_COLLIDE makes the simulation return garbage for it.
+---
+ hw/rtl/port/ide_sd.v   | 13 +++++++++++--
+ hw/rtl/port/vga_core.v |  6 +++++-
+ 2 files changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/hw/rtl/port/ide_sd.v b/hw/rtl/port/ide_sd.v
+index be0295a..f127de0 100644
+--- a/hw/rtl/port/ide_sd.v
++++ b/hw/rtl/port/ide_sd.v
+@@ -344,7 +344,9 @@ assign rd_limit = rd_limit_q;
+ assign wr_avail = (FDA && fd_wr) || (wfill != 6'd0 && !au_own);
+ assign wr_rd    = (FDA && fd_own) ? fb_q : b_rd;                  // (the audio's turn: the write stream idles)
+ 
+-reg  [31:0] ram [0:4095];
++// no_rw_check: a read of a word that is written in the same clock may return anything (yosys would otherwise build
++// this RAM from flip-flops). Nobody uses such a read: with RAM_COLLIDE the simulation returns garbage for it.
++(* no_rw_check *) reg  [31:0] ram [0:4095];
+ reg  [11:0] a_addr;
+ reg  [3:0]  a_we;
+ reg  [31:0] a_wd;
+@@ -355,12 +357,19 @@ always @(posedge clk) begin                                   // port A: the CPU
+     if (a_we[2]) ram[a_addr][23:16] <= a_wd[23:16];
+     if (a_we[3]) ram[a_addr][31:24] <= a_wd[31:24];
+     a_rd <= ram[a_addr];
++`ifdef RAM_COLLIDE
++    if (a_we != 4'd0 || (b_we && a_addr == b_addr)) a_rd <= $urandom;
++`endif
+ end
+ always @(posedge clk) begin id_q <= idram[a_addr[6:0]]; id_qa <= a_addr[6:0]; end
+ wire [11:0] b_addr = sd_rd_open ? { rtail[4:0], rd_wa } : { whead[4:0], wr_ra };
++wire        b_we   = rd_we && !au_rd && !(FDA && fd_rd);
+ always @(posedge clk) begin                                   // port B: the SD side
+-    if (rd_we && !au_rd && !(FDA && fd_rd)) ram[b_addr] <= rd_wd;
++    if (b_we) ram[b_addr] <= rd_wd;
+     b_rd <= ram[b_addr];
++`ifdef RAM_COLLIDE
++    if (b_we || (a_we != 4'd0 && a_addr == b_addr)) b_rd <= $urandom;
++`endif
+ end
+ 
+ // ---------------------------------------------------------------- task file
+diff --git a/hw/rtl/port/vga_core.v b/hw/rtl/port/vga_core.v
+index 4887cca..09f2ed4 100644
+--- a/hw/rtl/port/vga_core.v
++++ b/hw/rtl/port/vga_core.v
+@@ -409,12 +409,16 @@ always @(posedge clk) begin
+     rb_qr <= rb[rb_a];
+ end
+ // DAC RAM (256 x 18): CPU port on clk, the renderer's on clk_px
+-(* ram_style = "block" *) reg [17:0] dac_ram [0:255];
++// no_rw_check: as ide_sd.v's sector buffer (the renderer's port can show one wrong pixel while its colour changes)
++(* ram_style = "block", no_rw_check *) reg [17:0] dac_ram [0:255];
+ wire       dac_we = io_w && blk_c && pa == 4'h9 && dac_cnt == 2'd2;
+ reg [17:0] dac_qa;                              // port A read: dac_ram[dac_ridx] (one cycle late)
+ always @(posedge clk) begin
+     if (dac_we) dac_ram[dac_widx] <= { dac_wbuf, lbyte[5:0] };
+     dac_qa <= dac_ram[dac_ridx];
++`ifdef RAM_COLLIDE
++    if (dac_we && dac_ridx == dac_widx) dac_qa <= $urandom;
++`endif
+ end
+ always @(posedge clk_px) pal_q <= dac_ram[pal_ra];
+ 

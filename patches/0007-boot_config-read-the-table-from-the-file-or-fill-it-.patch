@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Sat, 26 Dec 2026 22:26:07 -0800
+Subject: [PATCH 7/8] boot_config: read the table from the file or fill it, not
+ both
+
+Yosys lets the loop win over $readmemh: the table held end markers only, and
+the PC started with an empty CMOS (640 KB, no date).
+---
+ hw/rtl/port/boot_config.v | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/hw/rtl/port/boot_config.v b/hw/rtl/port/boot_config.v
+index 8e16fff..db8d9ef 100644
+--- a/hw/rtl/port/boot_config.v
++++ b/hw/rtl/port/boot_config.v
+@@ -29,8 +29,9 @@ localparam AW = $clog2(CFG_WORDS);
+ reg [63:0] table_rom [0:CFG_WORDS-1];
+ integer i;
+ initial begin
+-    for (i = 0; i < CFG_WORDS; i = i + 1) table_rom[i] = { 8'hFF, 56'd0 };
++    // one or the other: yosys lets the loop win over the file. The file ends with an end marker.
+     if (CFG_INIT != "") $readmemh(CFG_INIT, table_rom);
++    else for (i = 0; i < CFG_WORDS; i = i + 1) table_rom[i] = { 8'hFF, 56'd0 };
+ end
+ 
+ reg [AW-1:0] idx;

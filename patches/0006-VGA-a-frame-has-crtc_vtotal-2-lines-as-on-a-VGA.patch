@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Sat, 26 Dec 2026 21:45:14 -0800
+Subject: [PATCH 6/8] VGA: a frame has crtc_vtotal + 2 lines, as on a VGA
+
+It had crtc_vtotal: 447 lines for text, 523 for 640x480. A digital monitor
+tells the modes apart by their line counts (449 and 525).
+---
+ hw/rtl/port/vga_render.v | 14 ++++++++------
+ 1 file changed, 8 insertions(+), 6 deletions(-)
+
+diff --git a/hw/rtl/port/vga_render.v b/hw/rtl/port/vga_render.v
+index 1875526..addec6e 100644
+--- a/hw/rtl/port/vga_render.v
++++ b/hw/rtl/port/vga_render.v
+@@ -135,11 +135,13 @@ endfunction
+ reg [3:0] dot_cnt;
+ reg [7:0] horiz_cnt;
+ reg [9:0] vert_cnt;
++// the register holds the number of lines - 2: 1BFh for the 449 of a text mode, 20Bh for 525
++wire [9:0] last_line = crtc_vtotal + 10'd1;
+ reg       dot_cnt_div;
+ wire dot_cnt_enable     = ~(seq_dotdiv) || dot_cnt_div;
+ wire character_last_dot = dot_cnt_enable && ((dot_cnt == 4'd8 && ~(seq_8dot)) || (dot_cnt == 4'd7 && seq_8dot));
+ wire line_last_dot      = horiz_cnt == crtc_htotal + 8'd4 && character_last_dot;
+-wire screen_last_dot    = vert_cnt == crtc_vtotal - 10'd1 && line_last_dot;
++wire screen_last_dot    = vert_cnt == last_line && line_last_dot;
+ 
+ always @(posedge clk_26 or negedge rst_n) begin
+     if (rst_n == 1'b0) dot_cnt_div <= 1'b0; else dot_cnt_div <= ~(dot_cnt_div);
+@@ -166,11 +168,11 @@ wire dot_memory_load =
+         (~(seq_8dot) && ~(seq_dotdiv) && dot_cnt_enable    && dot_cnt == 4'd4) ||
+         (~(seq_8dot) && seq_dotdiv    && ~(dot_cnt_enable) && dot_cnt == 4'd7)
+     ) &&
+-    (   (vert_cnt == crtc_vtotal - 10'd1 && horiz_cnt >= crtc_htotal + 8'd3) ||
++    (   (vert_cnt == last_line && horiz_cnt >= crtc_htotal + 8'd3) ||
+         (vert_cnt < crtc_vde && (horiz_cnt <= crtc_hde - 8'd2 || horiz_cnt >= crtc_htotal + 8'd3)) ||
+         (vert_cnt == crtc_vde && horiz_cnt <= crtc_hde - 8'd2)
+     );
+-wire dot_memory_load_first_in_frame = dot_memory_load && vert_cnt == crtc_vtotal - 10'd1 && horiz_cnt == crtc_htotal + 8'd3;
++wire dot_memory_load_first_in_frame = dot_memory_load && vert_cnt == last_line && horiz_cnt == crtc_htotal + 8'd3;
+ wire dot_memory_load_first_in_line  = dot_memory_load && horiz_cnt == crtc_htotal + 8'd3;
+ 
+ // ================================================================ descriptor generator (one line ahead)
+@@ -183,10 +185,10 @@ always @(posedge clk_26 or negedge rst_n) begin
+     else if (gen_go)        gen_seen <= 1'b1;
+ end
+ // u: the line whose end-of-line event is worked out now (the next one)
+-wire [9:0] gu      = (vert_cnt == crtc_vtotal - 10'd1) ? 10'd0 : vert_cnt + 10'd1;
+-wire       g_frame = gu == crtc_vtotal - 10'd1;
++wire [9:0] gu      = (vert_cnt == last_line) ? 10'd0 : vert_cnt + 10'd1;
++wire       g_frame = gu == last_line;
+ wire       g_line  = g_frame || gu < crtc_vde;
+-wire       g_match = g_line && ((crtc_lcmp > 10'd0 && gu == crtc_lcmp - 10'd1) || (crtc_lcmp == 10'd0 && gu == crtc_vtotal - 10'd1));
++wire       g_match = g_line && ((crtc_lcmp > 10'd0 && gu == crtc_lcmp - 10'd1) || (crtc_lcmp == 10'd0 && gu == last_line));
+ 
+ reg [15:0] g_start;                             // vga.v memory_start_line
+ reg [4:0]  g_row;                               // memory_row_scan_reg

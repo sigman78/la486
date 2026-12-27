@@ -3,7 +3,8 @@
 A 486-class DOS PC on the [ULX3S](https://github.com/emard/ulx3s) (Lattice ECP5-85F, 32 MB SDRAM), as a port of an
 existing FPGA 486. Wanted: picture and sound, keyboard, a mouse if it is cheap, and DOS games.
 
-**State:** the PC without x87 boots FreeDOS in simulation, on a model of the board's SDRAM. Nothing runs on the board yet.
+**State:** the PC runs on the board at 37.5 MHz: BIOS on the monitor, keys over the serial port. No disk, USB or sound yet. In
+simulation it boots FreeDOS.
 [docs/feasibility.md](docs/feasibility.md) has the answer to "does it fit, how fast, from which project, and in what order".
 
 ## Layout
@@ -13,11 +14,16 @@ existing FPGA 486. Wanted: picture and sound, keyboard, a mouse if it is cheap, 
 | `docs/feasibility.md` | requirements, the two candidates, measured size and speed on the ECP5, risks, plan |
 | `experiments/ecp5_fit/` | the scripts behind the measurements |
 | `patches/` | our changes to open486, one patch a subject |
+| `rtl/top/` | the board's top level: clocks, resets, the PC, memory, picture |
+| `rtl/test/`, `tools/video_test.py` | the picture alone: test patterns, clock counters, the monitor's abilities |
 | `rtl/mem/line_port.sv` | the SDRAM adapter: open486's cache lines on one side, `sdram_ctrl` on the other |
-| `rtl/pccfpga/` | the SDRAM controller and helpers, unchanged from `../pccfpga` (MIT) |
+| `rtl/pccfpga/` | the SDRAM controller, DVI output, PLLs and helpers from `../pccfpga` (MIT); each file's first line says what was changed |
 | `rtl/cpu/c3_nofpu.v` | the empty module that stands where the x87 was |
-| `sim/` | the whole PC in Verilator, the SDRAM model, our tests |
+| `synth/` | the bitstream: build script, pin file, check of the memories' contents |
+| `sim/` | the whole PC and the whole board in Verilator, the SDRAM model, our tests |
+| `tools/console.py` | type on the PC from this computer, over the USB serial port |
 | `scripts/fetch_upstream.sh` | clones the upstream projects at the versions that were measured |
+| `scripts/ecp5.sh` | makes upstream's sources ready for yosys and the ECP5 |
 | `scripts/lean.sh` | empties the blocks that do not fit the chip, for synthesis and simulation alike |
 | `scripts/open486.sh` | makes `build/open486`, upstream plus our patches; `save` writes commits made there back to `patches/` |
 | `third_party/`, `build/`, `tmp/` | upstream clones, build results and scratch files, not in git |
@@ -39,6 +45,46 @@ sim/run.sh DISK.img 65,16,63 +capture_at=200000000     # boot a disk image, scre
 ```
 
 A run leaves its console text, log and screenshots in `build/sim/run_NAME/`. One second of PC time takes about 3 minutes.
+
+## Simulate the board
+
+The same sources as the bitstream, from the 25 MHz oscillator to the pins: the PLLs, clock switches and DDR outputs are models, the
+SDRAM chip sits on its pins, and a monitor decodes the picture from the four HDMI wires and compares it with what the PC sent.
+
+```bash
+sim/ulx3s.sh build
+sim/ulx3s.sh screen +ms=140 +see_from=74                 # the BIOS screen -> build/ulx3s/sim/run_screen/at_140.png (1 minute)
+tools/console.py --type '<Del>' --keys-file keys.txt     # keys for the serial port; the first number is the wait in ms: make it 104
+sim/ulx3s.sh setup +ms=215 +see_from=155 +keys=keys.txt  # BIOS Setup (2 minutes)
+sim/ulx3s.sh reset +ms=55 +see_from=18 +reset_at=28      # the reset button
+```
+
+## On the board
+
+```bash
+synth/build.sh                  # yosys (4 minutes), nextpnr with four seeds (20 minutes or more, 2 GB each) -> build/ulx3s/ulx3s_pc.bit
+fpga-lease run --for 5m --what "la486" -- openFPGALoader -b ulx3s build/ulx3s/ulx3s_pc.bit       # until power-off
+tools/console.py                # this terminal is the keyboard now; Ctrl-] ends
+```
+
+The monitor goes on the HDMI connector, the USB cable on US1. The PC's keyboard is that serial port for now, 115200 baud, and its debug
+output comes back on it. There is no disk yet, and the board's flash is not connected to the PC: settings last until power-off.
+
+**70 Hz or 60:** a VGA shows text and most games at 70 Hz, and many monitors refuse that over HDMI. With switch 1 off, every mode goes out
+at 60 Hz, as 640x480 or 720x480 with black bars; programs that wait for the retrace then run 14 % slower. With switch 1 on, the modes
+are a VGA's own. What a monitor takes shows `synth/video_test.sh`, a small bitstream with test pictures (6 seconds to build), with
+`tools/video_test.py --edid` and `--mode 0` to `5`.
+
+| LED | | Button | |
+|---|---|---|---|
+| D0 | blinks: the PC's clock | FIRE1 | reset |
+| D1 | the SDRAM is ready | FIRE2 | while held: every I/O access on the serial port |
+| D2 | the CPU is at work | UP | the CPU's registers on the serial port |
+| D3 | text mode | | |
+| D4 | 28 MHz pixels (text), otherwise 25 | | |
+| D5 | a byte came from the computer | | |
+| D6 | the PC is held in reset | | |
+| D7 | a PLL is not locked | | |
 
 ## Repeat the measurements
 

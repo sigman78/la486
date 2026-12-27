@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Sat, 26 Dec 2026 21:36:41 -0800
+Subject: [PATCH 5/8] VGA_NO_BORDER and NO_SD_PINS, for a board with a digital
+ monitor and no card
+
+---
+ hw/rtl/port/sd_host.v    | 11 +++++++++--
+ hw/rtl/port/vga_render.v |  9 ++++++++-
+ 2 files changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/hw/rtl/port/sd_host.v b/hw/rtl/port/sd_host.v
+index 4b12624..3b6c76e 100644
+--- a/hw/rtl/port/sd_host.v
++++ b/hw/rtl/port/sd_host.v
+@@ -70,11 +70,18 @@ module sd_host #(
+ reg       cmd_oe, cmd_o;
+ reg       dat_oe;
+ reg [3:0] dat_o;
+-assign sd_cmd = cmd_oe ? cmd_o : 1'bz;
+-assign sd_dat = dat_oe ? dat_o : 4'bzzzz;
+ (* IOB = "TRUE" *) reg       cin;
+ (* IOB = "TRUE" *) reg [3:0] din;
++`ifdef NO_SD_PINS
++// a board top without the card's pins: an empty slot, where the pull-ups hold every line high
++assign sd_cmd = 1'bz;
++assign sd_dat = 4'bzzzz;
++always @(posedge clk) begin cin <= 1'b1; din <= 4'hF; end
++`else
++assign sd_cmd = cmd_oe ? cmd_o : 1'bz;
++assign sd_dat = dat_oe ? dat_o : 4'bzzzz;
+ always @(posedge clk) begin cin <= sd_cmd; din <= sd_dat; end
++`endif
+ 
+ // ---------------------------------------------------------------- main states
+ localparam [4:0] M_PWR = 5'd0, M_CMD0 = 5'd1, M_CMD8 = 5'd2, M_A55 = 5'd3, M_A41 = 5'd4, M_CMD2 = 5'd5,
+diff --git a/hw/rtl/port/vga_render.v b/hw/rtl/port/vga_render.v
+index 0aac505..1875526 100644
+--- a/hw/rtl/port/vga_render.v
++++ b/hw/rtl/port/vga_render.v
+@@ -507,7 +507,14 @@ assign vgaprep_overscan =
+     (vert_cnt == crtc_vde  && line_last_dot);
+ 
+ reg vgareg_blank_n;
+-always @(posedge clk_26 or negedge rst_n) begin if (rst_n == 1'b0) vgareg_blank_n <= 1'b0; else vgareg_blank_n <= ~(vgaprep_blank); end
++// VGA_NO_BORDER: the output's blank covers the border too (the status bit does not). A digital monitor counts the pixels
++// of a line: it knows 720x400 and 640x480, not 738x412.
++`ifdef VGA_NO_BORDER
++wire vgaprep_dark = vgaprep_blank || vgaprep_overscan;
++`else
++wire vgaprep_dark = vgaprep_blank;
++`endif
++always @(posedge clk_26 or negedge rst_n) begin if (rst_n == 1'b0) vgareg_blank_n <= 1'b0; else vgareg_blank_n <= ~(vgaprep_dark); end
+ always @(posedge clk_26 or negedge rst_n) begin
+     if (rst_n == 1'b0) begin vgareg0_horiz_sync <= 1'b0; vgareg1_horiz_sync <= 1'b0; vgareg0_vert_sync <= 1'b0; vgareg1_vert_sync <= 1'b0; end
+     else begin

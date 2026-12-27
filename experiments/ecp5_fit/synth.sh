@@ -23,12 +23,7 @@ if [[ $N == z486_* ]]; then
 else
   U=third_party/open486_fpga; [[ $N == *_la486 ]] && { scripts/open486.sh; U=build/open486; }
   git -C $U archive HEAD hw/rtl | tar x -C $S; cd $S; R=hw/rtl
-  sed -i 's/(\* *rom_style = "[^"]*" *\*)//' $R/*/*.v $R/*/*/*.v                    # yosys would obey: no ROM in ECP5 LUT RAM
-  sed -i 's/`ifdef SYNTHESIS/`ifdef XILINX_PRIMITIVES/' $R/cpu/core3/c3_agu.v $R/fpu3/fpu3n_div.v    # CARRY4, LUT6
-  # the palette RAM reads one address while it writes another: ECP5 block RAM has no defined order for a collision
-  sed -i '/reg \[17:0\] dac_ram /s/ram_style = "block"/ram_style = "block", no_rw_check/' $R/port/vga_core.v
-  # the disk's sector buffer: the same for its two ports (assumed: the CPU and the card never use one word at once)
-  sed -i 's/^reg  \[31:0\] ram \[0:4095\];/(* no_rw_check *) &/' $R/port/ide_sd.v
+  $ROOT/scripts/ecp5.sh $R
   F=$(sed 's/#.*//' $R/pc_soc.f | grep -v cpu_core2)
   # the stub is a size estimate, not a working no-FPU CPU
   [[ $N == *_fpu || $N == soc_fpu ]] || F="$(echo "$F" | grep -v c3_fpu.v) $H/c3_fpu_stub.v"

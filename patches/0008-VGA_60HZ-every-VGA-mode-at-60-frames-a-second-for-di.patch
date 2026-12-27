@@ -1,0 +1,154 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Sat, 26 Dec 2026 22:55:24 -0800
+Subject: [PATCH 8/8] VGA_60HZ: every VGA mode at 60 frames a second, for
+ digital monitors
+
+The 350 and 400 line modes run at 70 Hz, which many monitors refuse over DVI.
+With the input vga_60hz they get the 525 lines of 640x480, the picture in the
+middle of 480. What the CPU sees of the timing stays, but for the longer pause
+between frames.
+---
+ hw/rtl/port/vga_ports.v  |  6 ++++++
+ hw/rtl/port/vga_render.v | 41 ++++++++++++++++++++++++++++++++++------
+ hw/rtl/top/pc_soc.v      |  9 ++++++++-
+ 3 files changed, 49 insertions(+), 7 deletions(-)
+
+diff --git a/hw/rtl/port/vga_ports.v b/hw/rtl/port/vga_ports.v
+index 6c77fe9..dfa0814 100644
+--- a/hw/rtl/port/vga_ports.v
++++ b/hw/rtl/port/vga_ports.v
+@@ -182,6 +182,9 @@ module vga_own #(
+     output      [1:0]   clock_select,           // (clk) misc output bits 3:2
+     output              graphic_mode,           // (clk) attribute mode control bit 0
+     output      [15:0]  dbg_late,
++`ifdef VGA_60HZ
++    input               hz60,                   // see vga_render
++`endif
+     input       [47:0]  pos                     // picture position (ASVGA 22h-20h, clk)
+ );
+ wire          seq_8dot;
+@@ -314,6 +317,9 @@ vga_core #(.DDR_BASE(DDR_BASE)) core (
+ 
+ vga_render #(.LW(LW), .VGA_LINE(DDR_BASE[LW+3:4])) render (
+     .pos(pos),
++`ifdef VGA_60HZ
++    .hz60(hz60),
++`endif
+     .seq_8dot(seq_8dot),
+     .seq_dotdiv(seq_dotdiv),
+     .seq_blank(seq_blank),
+diff --git a/hw/rtl/port/vga_render.v b/hw/rtl/port/vga_render.v
+index addec6e..c63bb70 100644
+--- a/hw/rtl/port/vga_render.v
++++ b/hw/rtl/port/vga_render.v
+@@ -104,6 +104,9 @@ module vga_render #(
+     // ---- video (clk_px)
+     input               clk_px,
+     input               rst_px_n,
++`ifdef VGA_60HZ
++    input               hz60,                   // 1: 60 frames a second in every mode, see `fit` (any clock)
++`endif
+     output              hs,
+     output              vs,
+     output              blank_n,
+@@ -136,7 +139,23 @@ reg [3:0] dot_cnt;
+ reg [7:0] horiz_cnt;
+ reg [9:0] vert_cnt;
+ // the register holds the number of lines - 2: 1BFh for the 449 of a text mode, 20Bh for 525
+-wire [9:0] last_line = crtc_vtotal + 10'd1;
++// `fit` (VGA_60HZ, input hz60): for a digital monitor that refuses a VGA's 70 Hz modes (350 and 400 lines, 449 with the
++// blanking). Every frame gets the 525 lines of 640x480 at 60 Hz: the picture stands in the middle of 480, black above and
++// below, and both sync pulses are low. The pixel clock and the length of a line stay. What the CPU sees stays too, but
++// that the time from the last line to the next frame is longer: a program that waits for the retrace runs at 60 Hz.
++reg       fit;
++reg [9:0] fit_top;                              // the black lines above the picture
++`ifdef VGA_60HZ
++(* ASYNC_REG = "TRUE" *) reg [1:0] hz60_s;
++always @(posedge clk_px) begin
++    hz60_s  <= { hz60_s[0], hz60 };
++    fit     <= hz60_s[1] && crtc_vtotal <= 10'd523 && crtc_vde <= 10'd479;
++    fit_top <= (10'd479 - crtc_vde) >> 1;
++end
++`else
++always @* begin fit = 1'b0; fit_top = 10'd0; end
++`endif
++wire [9:0] last_line = fit ? 10'd524 : crtc_vtotal + 10'd1;
+ reg       dot_cnt_div;
+ wire dot_cnt_enable     = ~(seq_dotdiv) || dot_cnt_div;
+ wire character_last_dot = dot_cnt_enable && ((dot_cnt == 4'd8 && ~(seq_8dot)) || (dot_cnt == 4'd7 && seq_8dot));
+@@ -467,7 +486,9 @@ wire signed [7:0] pos_v;
+ wire [9:0] vrs_o = crtc_vrs - { { 2{ pos_v[7] } }, pos_v };
+ wire [3:0] vre_o = crtc_vre - pos_v[3:0];
+ reg  vso_q;
+-wire vso_now = vert_cnt == vrs_o || (vso_q && vert_cnt[3:0] != vre_o);
++wire [9:0] fit_vs = 10'd490 - fit_top;
++wire vso_now = fit ? (vert_cnt == fit_vs || vert_cnt == fit_vs + 10'd1) :
++               vert_cnt == vrs_o || (vso_q && vert_cnt[3:0] != vre_o);
+ reg  vgareg0_vs_o, vgareg1_vs_o;
+ wire vgaprep_horiz_sync =
+     horiz_cnt == (crtc_hrs + { 6'd0, crtc_hskew }) ||
+@@ -530,7 +551,7 @@ always @(posedge clk_26 or negedge rst_n) begin
+     if (rst_n == 1'b0) begin vso_q <= 1'b0; vgareg0_vs_o <= 1'b0; vgareg1_vs_o <= 1'b0; end
+     else begin
+         vso_q        <= vso_now;
+-        vgareg0_vs_o <= (vso_now && crtc_syncen) ? ~(misc_vpol) : misc_vpol;
++        vgareg0_vs_o <= (vso_now && (crtc_syncen || fit)) ? ~(misc_vpol) : misc_vpol;
+         vgareg1_vs_o <= vgareg0_vs_o;
+     end
+ end
+@@ -563,7 +584,15 @@ wire [5:0]  pd_n = pd_t < 9'sd0 ? 6'd0 : pd_t > 9'sd63 ? 6'd63 : pd_t[5:0];
+ (* shreg_extract = "yes" *) reg [63:0] pd_sr [0:18];
+ integer pdi;
+ reg         vgareg_blank_q;
+-wire [18:0] pd_in = { vgareg_blank_q, vgareg_r[7:2], vgareg_g[7:2], vgareg_b[7:2] };
++// fit: the 480 lines that the monitor gets, whether the VGA shows something in them or not (also while a program has the
++// screen switched off: a monitor that gets no pixels at all looks for another input)
++wire [9:0]  fit_line = !line_last_dot ? vert_cnt : vert_cnt == last_line ? 10'd0 : vert_cnt + 10'd1;   // of the next dot
++wire        fit_de   = !((horiz_cnt > crtc_hde && !line_last_dot) || (horiz_cnt == crtc_hde && character_last_dot)) &&
++                       (fit_line < 10'd480 - fit_top || fit_line >= 10'd525 - fit_top);
++reg         fit_de_1, fit_de_q;
++always @(posedge clk_26) begin fit_de_1 <= fit_de; fit_de_q <= fit_de_1; end
++wire [18:0] pd_in = { fit ? fit_de_q : vgareg_blank_q,
++                      (fit && !vgareg_blank_q) ? 18'd0 : { vgareg_r[7:2], vgareg_g[7:2], vgareg_b[7:2] } };
+ always @(posedge clk_26) begin
+     vgareg_blank_q <= vgareg_blank_n;
+     for (pdi = 0; pdi < 19; pdi = pdi + 1) pd_sr[pdi] <= { pd_sr[pdi][62:0], pd_in[pdi] };
+@@ -572,8 +601,8 @@ wire [18:0] pd_out;
+ genvar pdg;
+ generate for (pdg = 0; pdg < 19; pdg = pdg + 1) begin : g_pd assign pd_out[pdg] = pd_sr[pdg][pd_n]; end endgenerate
+ assign blank_n = pd_out[18];
+-assign hs = vgareg1_horiz_sync;
+-assign vs = vgareg1_vs_o;
++assign hs = vgareg1_horiz_sync ^ (fit && !misc_hpol);
++assign vs = vgareg1_vs_o ^ (fit && !misc_vpol);
+ assign r = { pd_out[17:12], 2'b00 };
+ assign g = { pd_out[11:6],  2'b00 };
+ assign b = { pd_out[5:0],   2'b00 };
+diff --git a/hw/rtl/top/pc_soc.v b/hw/rtl/top/pc_soc.v
+index fde4ed5..5c05d94 100644
+--- a/hw/rtl/top/pc_soc.v
++++ b/hw/rtl/top/pc_soc.v
+@@ -63,6 +63,9 @@ module pc_soc #(
+     output      [7:0]   vga_g,
+     output      [7:0]   vga_b,
+     output      [1:0]   vga_clock_select,       // VGA misc output bits 3:2: 0 = 25.175 MHz, 1 = 28.322 MHz
++`ifdef VGA_60HZ
++    input               vga_60hz,               // every VGA mode at 60 Hz (any clock)
++`endif
+     input               clk_svga,               // SVGA pixel clock, as chosen by svga_clock_select
+     input               rst_svga_n,             // synchronous to clk_svga
+     output      [1:0]   svga_clock_select,      // 0 = 25.175 MHz, 1 = 40 MHz, 2 = 65 MHz (clk domain)
+@@ -1943,7 +1946,11 @@ vga_own vga_inst (
+     .svga_active(sv_active),
+     .clk_px(clk_vga), .rst_px_n(rst_vga_n),
+     .hs(std_hs), .vs(std_vs), .blank_n(std_blank_n), .r(std_r), .g(std_g), .b(std_b),
+-    .clock_select(std_clock_select), .graphic_mode(std_graphic), .dbg_late(vga_late), .pos(asvga_pos[47:0])
++    .clock_select(std_clock_select), .graphic_mode(std_graphic), .dbg_late(vga_late),
++`ifdef VGA_60HZ
++    .hz60(vga_60hz),
++`endif
++    .pos(asvga_pos[47:0])
+ );
+ vga_sc_mux scmux (
+     .clk(ui_clk), .rst(ui_rst),

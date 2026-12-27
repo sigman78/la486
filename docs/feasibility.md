@@ -92,8 +92,9 @@ Where the cells of the no-x87 PC go **[M]** (before packing, by the name of the 
 
 The first estimates, with an empty x87, placed at 42 to 45 MHz (core 3) and 41 to 45 MHz (the lean PC). The real no-x87 CPU alone is about
 as fast, 42.9 MHz in the middle of eight runs. The whole PC with it is slower than estimated, 37 to 39 MHz, and why is not known: its size
-is the same, but more than 80 % of its worst paths is wiring. Until that is tuned, 36 MHz is the safe clock for the board. Lattice's own
-tool, Diamond (free license for this chip), is worth a comparison.
+is the same, but more than 80 % of its worst paths is wiring. **Later:** with nextpnr's `--placer-heap-timingweight 30`, found in
+`../pccfpga`, the same netlist reaches 42.8, 44.0 and 44.3 MHz with three seeds. The board's first build runs at 37.5 MHz and was placed
+at 40.3 to 41.5; without sound output, which the tools leave out while no pin uses it, it is smaller than the PC will be.
 
 In all four estimate runs of core 3 the worst path starts at the output of a level 1 cache RAM, and 59 to 68 % of its time is
 wiring. The RAM alone takes 5.6 ns to answer, a quarter of the period: its output register would cut that, for one more pipeline
@@ -141,18 +142,23 @@ the board's pins and clocks, and any game.
 
 ## What the port consists of
 
-1. **Board top** (new, replaces `arty_pc_top.v`): PLLs, resets, pins, `USRMCLK` for the flash. All needed clocks exist: 40, 100 and
-   12 MHz from one PLL; 28.33 MHz pixels with a 141.7 MHz shift clock, and 25.0 / 125 MHz (0.7 % under the VGA standard), from two others.
+1. **Board top** (`rtl/top/`, replaces `arty_pc_top.v`; **written, and simulated from the oscillator to the pins**): three of the four
+   PLLs. One makes the SDRAM's 100 MHz and 25.0 / 125 MHz for the picture (0.7 % under the VGA standard), one 28.33 / 141.7 MHz for
+   text, one the PC's clock: 35.0, 35.7, 36.4, 37.5, 38.5 or 40 MHz. The two clock switches of the chip choose the pixel clock. The
+   BIOS sits in block RAM and the flash has no pins, so that the BIOS cannot write into it.
 2. **SDRAM adapter** (`rtl/mem/line_port.sv`, **done**, ~1,000 cells, 108 to 128 MHz where it needs 100): upstream's cache asks for whole 128-bit lines with byte masks through one port
    (`ddr3_lite_app.v` is the example to follow). `sdram_ctrl` from `../pccfpga` already has byte masks and streams a row.
    The cache's memory side reached 78 MHz when asked for 45 **[M]**, so it needs a clock crossing to the SDRAM's 100 MHz.
 3. **Address map:** framebuffer at 128 MB and VGA memory at 144 MB move below 32 MB; the BIOS constant `CFG_MAX_MEM_MB`
    follows. 30 MB stay for the PC, 1.75 MB for the framebuffer, 256 KB for the VGA. **Done.**
-4. **Picture:** upstream's 8-bit RGB with syncs into `dvi_out`.
+4. **Picture:** upstream's 8-bit RGB with syncs into `dvi_out`. Two changes for a digital monitor, which tells modes apart by counting:
+   the border is dark, and a frame has the standard 449 or 525 lines. Upstream makes two lines too few.
 5. **CPU without x87. Done.**
-6. **Yosys fixes,** all found by the runs above: Xilinx primitives (`CARRY4`, `LUT6`: a portable branch is already there), a ROM
+6. **Yosys fixes.** One was found on the board: a table filled by a loop and then from a file kept only the loop's values, so the PC had
+   no settings and 640 KB. `synth/check_roms.py` now compares the netlist's memories with their files. The others were found by the runs above: Xilinx primitives (`CARRY4`, `LUT6`: a portable branch is already there), a ROM
    forced into LUT RAM, three RAMs whose read-during-write order ECP5 does not define (palette, disk sector buffer, network card).
-   The first two were declared collision-free for the size measurement; the port has to prove that or add a bypass.
+   For the first two, the simulation now returns rubbish on a colliding read (`RAM_COLLIDE`). Collisions happen (4 in the palette, some
+   260 in the sector buffer in one disk test) and nothing uses what they read: the tests pass. The network card is not built.
 7. **Sound:** the mixer's 16-bit samples to the 4-bit DAC pins.
 
 From `../pccfpga`: `sdram_ctrl`, `sdram_pads`, `dvi_out`, `tmds_*`, `gpdi_out`, `fifo_async`, `reset_sync`, `pll_core`, the pin file. MIT,
@@ -192,7 +198,7 @@ The FPGA must keep the ESP32 off the SD pins: hold it in reset (`wifi_en`) at fi
 | The clock stays at 36 to 40 MHz | medium / low: still a playable 486 | try Diamond for comparison, register the cache RAM outputs, then follow the worst paths |
 | ~~Core 3 has no "no x87" mode~~ | solved in step 1 | `patches/0001`: x87 instructions do nothing and probes find no x87; with `CR0.EM` they fault, for emulators |
 | Core 3 skips segment limit checks on data **[U]** | certain / small for DOS | a DOS extender or game that relies on the fault may misbehave. Windows 95 can hang on it. Upstream has the fix on its list |
-| The monitor refuses 70 Hz modes over DVI | possible / medium | test early with a pattern: 640x400 and 720x400 at 70 Hz. Fallback: 8-dot text, or a 60 Hz mode from a line buffer |
+| ~~The monitor refuses 70 Hz modes over DVI~~ | happened, solved | the first monitor takes 60 and 63 Hz only. The VGA now makes every frame 525 lines long (`patches/0008`), with the picture in the middle of 480; switch 1 on the board brings 70 Hz back |
 | Upstream moves fast (100 MHz support and a floppy drive landed today) | certain / medium | keep our changes few and separate, and merge often |
 | Block RAM behaves differently on ECP5 and hides a bug | possible / high | the same RTL runs upstream's self-tests in simulation, then on the board |
 
@@ -202,8 +208,8 @@ Each step ends with something that can be seen or tested.
 
 1. **SoC in simulation as it will be built:** no x87, 32 MB map, 64 KB L2, `sdram_ctrl` with the SDRAM model of `../pccfpga` behind the
    adapter. Done when upstream's disk test passes and FreeDOS boots. **Done,** see [What boots today](#what-boots-today).
-2. **First light:** board top, BIOS from flash, 36 to 40 MHz, picture. Done when the BIOS screen shows on the monitor. Keyboard over
-   the USB serial port (`UART_KBD`), so that no input hardware is needed yet.
+2. **First light:** board top, BIOS from block RAM, 37.5 MHz, picture. Keyboard over the USB serial port (`UART_KBD`), so that no input
+   hardware is needed yet. **Done** on 26 December 2026: BIOS screen on the monitor, 30,336 KB, Setup by serial keys.
 3. **DOS from the SD card,** a full-speed USB keyboard on US2 (the host extended and tested in simulation first). Done when a real-mode
    game plays.
 4. **Sound:** Sound Blaster and OPL3 on the jack. Done when a protected-mode game (Doom) plays with music.
