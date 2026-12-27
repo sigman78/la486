@@ -1,12 +1,23 @@
 #!/usr/bin/env python3
 """Make the content of an SD card for the PC: a bootable FreeDOS disk of about 500 MB with games on it.
 
-  make_card.py FD13LITE.img card.img [GAME.zip | DIRECTORY ...]
+  make_card.py FD13LITE.img card.img [PACKAGE.zip | FOLDER | NAME=FOLDER | FILE ...]
 
 FD13LITE.img is in FD13-LiteUSB.zip (https://www.freedos.org/download/): its boot sectors, kernel, shell and tools are
-used. A GAME.zip is a package of FreeDOS's repository
-(https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/repositories/latest/games/); it goes to C:\\GAMES, without its
-source code. A DIRECTORY goes to C:\\GAMES\\ITSNAME.
+used. The rest is what else should be on it:
+
+  PACKAGE.zip   a package of FreeDOS's repository (https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/repositories/latest/),
+                or a zip of DJGPP's. Its GAMES and SOUND folders go to C:\\GAMES and C:\\SOUND, its BIN folder to
+                C:\\FREEDOS\\BIN, which is on the PATH. Documents and source code stay out.
+  FOLDER        goes to C:\\GAMES\\ITSNAME
+  NAME=FOLDER   goes to C:\\NAME
+  FILE          goes to C:\\FREEDOS\\BIN
+
+Many 32-bit programs need a DOS extender. These three serve nearly all of them:
+
+  util/dos32a.zip of the repository above      DOS/32A, also stored as DOS4GW.EXE for programs that ask for that
+  https://www.delorie.com/pub/djgpp/current/v2misc/csdpmi7b.zip      CWSDPMI, for programs made with DJGPP
+  bin/emu387.dxe out of .../current/v2/djdev205.zip there            DJGPP's x87 emulator: this PC has no x87
 
 card.img ends after the last file, so that it is quick to write; the partition is larger than the file. To write it, with
 the card's own device name (it ERASES the card):
@@ -25,17 +36,17 @@ START, PER_CLUSTER, ROOT_ENTRIES = 63, 16, 512          # the partition's first 
 
 STARTUP = r"""@echo off
 SET DOSDIR=C:\FREEDOS
-SET PATH=C:\FREEDOS\BIN
+SET PATH=C:\FREEDOS\BIN;C:\BAT;C:\VC;C:\TP;C:\SOUND\OPENCP
 SET NLSPATH=C:\FREEDOS\NLS
 SET TEMP=C:\TEMP
 SET DIRCMD=/P /OGN /Y
 SET BLASTER=A220 I5 D1 H5 T6
+SET EMU387=C:\FREEDOS\BIN\EMU387.DXE
 PROMPT $p$g
 alias reboot=fdapm warmboot
 ver
-echo.
-echo The games:
-dir /w /ad C:\GAMES
+if exist C:\FREEDOS\BIN\NOVESA.COM NOVESA
+if exist C:\BAT\HELLO.BAT call C:\BAT\HELLO.BAT
 """
 CONFIG = r"""!COUNTRY=001,858:\FREEDOS\BIN\COUNTRY.SYS
 !LASTDRIVE=Z
@@ -45,6 +56,33 @@ DOS=HIGH
 DEVICE=\FREEDOS\BIN\HIMEMX.EXE
 SHELLHIGH=\FREEDOS\BIN\COMMAND.COM \FREEDOS\BIN /E:2048 /P=\FDAUTO.BAT
 """
+
+# What can be started by one word from anywhere: a small batch file in C:\BAT, for each program that is on the disk.
+START_FILES = [('Games', [
+    ('wing', r'GAMES\WING', 'WING.EXE'), ('kilo', r'GAMES\KILOBLAS', 'KILO.BAT'), ('bird', r'GAMES\FLPYBIRD', 'FLPYBIRD.COM'),
+    ('tetris', r'GAMES\VITETRIS', 'TETRIS.EXE'), ('blkdrop', r'GAMES\BLKDROP', 'BLKDROP.EXE'), ('snake', r'GAMES\EWSNAKE', 'EWSNAKE.EXE')]),
+    ('Music', [('play', 'MUSIC', r'C:\SOUND\OPENCP\CP.EXE')]),
+    ('Tools', [('vc', None, r'C:\VC\VC.COM'), ('tp', None, r'C:\TP\TURBO.EXE')]),
+    ('Benchmarks', [
+    ('topbench', r'BENCH\TOPBENCH', 'TOPBENCH.EXE'), ('3dbench', r'BENCH\3DBENCH', '3DBENCH.EXE'), ('3dbench2', r'BENCH\3DBENCH2', '3DBENCH2.EXE'),
+    ('pcpbench', r'BENCH\PCPBENCH', 'PCPBENCH.EXE'), ('cachechk', r'BENCH\CACHECHK', 'CACHECHK.EXE'), ('chkcpu', r'BENCH\CHKCPU', 'CHKCPU.EXE'),
+    ('speedsys', r'BENCH\SPEEDSYS', 'SPEEDSYS.EXE'), ('stbench', r'BENCH\STBENCH', 'STBNCH21.EXE')])]
+
+
+def start_files(there):
+    """NAME.BAT -> text, for the programs that there(path) knows; HELLO.BAT lists them at the start."""
+    out, hello = {}, '@echo off\necho.\n'
+    for title, programs in START_FILES:
+        names = []
+        for name, folder, program in programs:
+            if there(program[3:] if program[1] == ':' else folder + '\\' + program):
+                run = ('call ' if program.endswith('.BAT') else '') + program + ' %1 %2 %3 %4 %5 %6 %7 %8 %9\n'
+                out[name.upper() + '.BAT'] = '@echo off\n' + (f'C:\ncd \\{folder}\n{run}cd \\\n' if folder else run)
+                names.append(name)
+        if names:
+            hello += f'echo {title + ":":12}{"  ".join(names)}\n'
+    out['HELLO.BAT'] = hello + 'echo.\n'
+    return {n: File(t.replace('\n', '\r\n').encode()) for n, t in out.items()}
 
 
 class File:
@@ -181,7 +219,7 @@ def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument('freedos')
     a.add_argument('card')
-    a.add_argument('games', nargs='*')
+    a.add_argument('more', nargs='*')
     a = a.parse_args()
     source, mbr, boot = read_fat16(open(a.freedos, 'rb').read())
     kernel, shell, dos = (name83(n) for n in ('KERNEL.SYS', 'COMMAND.COM', 'FREEDOS'))
@@ -191,26 +229,48 @@ def main():
     tree[name83('FDCONFIG.SYS')] = File(CONFIG.replace('\n', '\r\n').encode())
     tree[name83('FDAUTO.BAT')] = File(STARTUP.replace('\n', '\r\n').encode())
     tree[name83('TEMP')] = {}
-    games = tree[name83('GAMES')] = {}
-    for g in a.games:
+    tree[name83('GAMES')] = {}
+    places = {'GAMES': ['GAMES'], 'SOUND': ['SOUND'], 'BIN': ['FREEDOS', 'BIN']}
+    for g in a.more:
         skipped = []
-        if os.path.isdir(g):
-            title = os.path.basename(os.path.abspath(g))
+        title, equals, folder = g.partition('=')
+        if os.path.isdir(g) or equals and os.path.isdir(folder):
+            top = [title] if equals and not os.path.isdir(g) else ['GAMES', os.path.basename(os.path.abspath(g))]
+            g = g if os.path.isdir(g) else folder
             for folder, _, names in os.walk(g):
                 inside = os.path.relpath(folder, g).split(os.sep) if folder != g else []
                 for n in names:
                     p = os.path.join(folder, n)
-                    if not put(games, [title, *inside, n], File(open(p, 'rb').read(), time.localtime(os.path.getmtime(p))[:6])):
+                    if not put(tree, [*top, *inside, n], File(open(p, 'rb').read(), time.localtime(os.path.getmtime(p))[:6])):
                         skipped.append(n)
-        else:
+        elif zipfile.is_zipfile(g):
             with zipfile.ZipFile(g) as z:
+                found = 0
                 for i in z.infolist():
                     p = [x for x in i.filename.replace('\\', '/').split('/') if x]
-                    if i.is_dir() or p[0].upper() != 'GAMES':
+                    if i.is_dir() or p[0].upper() not in places or len(p) < 2 or p[-1].lower().endswith('.doc'):
                         continue
-                    if not put(games, p[1:], File(z.read(i), i.date_time)):
+                    found += 1
+                    if not put(tree, [*places[p[0].upper()], *p[1:]], File(z.read(i), i.date_time)):
                         skipped.append(i.filename)
+                if not found:
+                    sys.exit(f'{g}: no GAMES, SOUND or BIN folder in it')
+        else:
+            n = os.path.basename(g)
+            if not put(tree, ['FREEDOS', 'BIN', n], File(open(g, 'rb').read(), time.localtime(os.path.getmtime(g))[:6])):
+                skipped.append(n)
         print(f'{os.path.basename(g)}' + (f': left out, not DOS names: {", ".join(skipped)}' if skipped else ''))
+    tools = tree[dos][name83('BIN')]
+    if name83('DOS32A.EXE') in tools:
+        tools.setdefault(name83('DOS4GW.EXE'), tools[name83('DOS32A.EXE')])
+
+    def there(path):
+        x = tree
+        for n in path.split('\\'):
+            x = x.get(name83(n)) if isinstance(x, dict) else None
+        return x is not None
+    for n, f in start_files(there).items():
+        put(tree, ['BAT', n], f)
     disk = Disk()
     data = disk.image(tree, mbr, boot)
     with open(a.card, 'wb') as f:
