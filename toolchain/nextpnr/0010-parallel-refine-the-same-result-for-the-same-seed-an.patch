@@ -1,0 +1,251 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Mon, 28 Dec 2026 18:20:14 +0000
+Subject: [PATCH] parallel refine: the same result for the same seed, and
+ faster
+
+Each thread has its own random numbers, made from the seed. The weights of criticality are computed once per iteration, and
+arrays take the place of hash tables. Setting minGain.
+---
+ common/place/detail_place_core.cc | 63 +++++++++++++++++++++++--------
+ common/place/detail_place_core.h  | 20 ++++++----
+ common/place/parallel_refine.cc   | 19 ++++++++--
+ 3 files changed, 74 insertions(+), 28 deletions(-)
+
+diff --git a/common/place/detail_place_core.cc b/common/place/detail_place_core.cc
+index 10b181dc..2446429a 100644
+--- a/common/place/detail_place_core.cc
++++ b/common/place/detail_place_core.cc
+@@ -20,6 +20,9 @@
+ #include "detail_place_core.h"
+ #include "nextpnr.h"
+ 
++#include <atomic>
++#include <thread>
++
+ NEXTPNR_NAMESPACE_BEGIN
+ 
+ DetailPlaceCfg::DetailPlaceCfg(Context *ctx)
+@@ -87,26 +90,54 @@ void DetailPlacerState::update_global_costs()
+ {
+     last_bounds.resize(flat_nets.size());
+     last_tmg_costs.resize(flat_nets.size());
++    last_tmg_weights.resize(flat_nets.size());
++    auto update_net = [&](size_t i) {
++        NetInfo *ni = flat_nets.at(i);
++        if (skip_net(ni))
++            return;
++        last_bounds.at(i) = NetBB::compute(ctx, ni);
++        if (timing_skip_net(ni))
++            return;
++        auto &tc = last_tmg_costs.at(i);
++        auto &tw = last_tmg_weights.at(i);
++        tc.resize(ni->users.capacity());
++        tw.resize(ni->users.capacity());
++        for (auto usr : ni->users.enumerate()) {
++            tw.at(usr.index.idx()) = std::pow(tmg.get_criticality(CellPortKey(usr.value)), base_cfg.crit_exp);
++            tc.at(usr.index.idx()) = get_timing_cost(ni, usr.index);
++        }
++    };
++#if !defined(NPNR_DISABLE_THREADS)
++    std::atomic<size_t> next(0);
++    std::vector<std::thread> workers;
++    for (int t = 0; t < threads; t++)
++        workers.emplace_back([&]() {
++            const size_t chunk = 256;
++            for (size_t first = next.fetch_add(chunk); first < flat_nets.size(); first = next.fetch_add(chunk))
++                for (size_t i = first; i < std::min(first + chunk, flat_nets.size()); i++)
++                    update_net(i);
++        });
++    for (auto &w : workers)
++        w.join();
++#else
++    for (size_t i = 0; i < flat_nets.size(); i++)
++        update_net(i);
++#endif
++    // Always added up in the same order, so that the rounding does not depend on the threads
+     total_wirelen = 0;
+     total_timing_cost = 0;
+     for (size_t i = 0; i < flat_nets.size(); i++) {
+         NetInfo *ni = flat_nets.at(i);
+         if (skip_net(ni))
+             continue;
+-        last_bounds.at(i) = NetBB::compute(ctx, ni);
+         total_wirelen += last_bounds.at(i).hpwl(base_cfg);
+-        if (!timing_skip_net(ni)) {
+-            auto &tc = last_tmg_costs.at(i);
+-            tc.resize(ni->users.capacity());
+-            for (auto usr : ni->users.enumerate()) {
+-                tc.at(usr.index.idx()) = get_timing_cost(ni, usr.index);
+-                total_timing_cost += tc.at(usr.index.idx());
+-            }
+-        }
++        if (!timing_skip_net(ni))
++            for (auto usr : ni->users.enumerate())
++                total_timing_cost += last_tmg_costs.at(i).at(usr.index.idx());
+     }
+ }
+ 
+-NetBB NetBB::compute(const Context *ctx, const NetInfo *net, const dict<IdString, BelId> *cell2bel)
++NetBB NetBB::compute(const Context *ctx, const NetInfo *net, const std::vector<BelId> *cell2bel)
+ {
+     NetBB result{};
+     if (!net->driver.cell)
+@@ -114,7 +145,7 @@ NetBB NetBB::compute(const Context *ctx, const NetInfo *net, const dict<IdString
+     auto bel_loc = [&](const CellInfo *cell) {
+         if (cell->isPseudo())
+             return cell->getLocation();
+-        BelId bel = cell2bel ? cell2bel->at(cell->name) : cell->bel;
++        BelId bel = cell2bel ? cell2bel->at(cell->udata) : cell->bel;
+         return ctx->getBelLocation(bel);
+     };
+     result.nx0 = result.nx1 = result.ny0 = result.ny1 = 1;
+@@ -178,13 +209,13 @@ void DetailPlacerThreadState::set_partition(const PlacePartition &part)
+         tmg_ignored_nets.push_back(g.timing_skip_net(tn));
+     }
+     // Set up the original cell-bel map for all nets inside the thread
+-    local_cell2bel.clear();
++    local_cell2bel.resize(ctx->cells.size());
+     for (NetInfo *net : thread_nets) {
+         if (net->driver.cell && !net->driver.cell->isPseudo())
+-            local_cell2bel[net->driver.cell->name] = net->driver.cell->bel;
++            local_cell2bel[net->driver.cell->udata] = net->driver.cell->bel;
+         for (auto &usr : net->users) {
+             if (!usr.cell->isPseudo())
+-                local_cell2bel[usr.cell->name] = usr.cell->bel;
++                local_cell2bel[usr.cell->udata] = usr.cell->bel;
+         }
+     }
+ }
+@@ -277,7 +308,7 @@ void DetailPlacerThreadState::revert_move()
+         arch_state_dirty = false;
+     }
+     for (auto &entry : moved_cells)
+-        local_cell2bel[entry.first] = entry.second.first;
++        local_cell2bel[ctx->cells.at(entry.first)->udata] = entry.second.first;
+ }
+ 
+ void DetailPlacerThreadState::commit_move()
+@@ -455,7 +486,7 @@ bool DetailPlacerThreadState::add_to_move(CellInfo *cell, BelId old_bel, BelId n
+         return false;
+     NPNR_ASSERT(!moved_cells.count(cell->name));
+     moved_cells[cell->name] = std::make_pair(old_bel, new_bel);
+-    local_cell2bel[cell->name] = new_bel;
++    local_cell2bel[cell->udata] = new_bel;
+     compute_changes_for_cell(cell, old_bel, new_bel);
+     return true;
+ }
+diff --git a/common/place/detail_place_core.h b/common/place/detail_place_core.h
+index fcf59b4f..5984642a 100644
+--- a/common/place/detail_place_core.h
++++ b/common/place/detail_place_core.h
+@@ -79,7 +79,7 @@ struct NetBB
+     {
+         return wirelen_t(cfg.hpwl_scale_x * (x1 - x0) + cfg.hpwl_scale_y * (y1 - y0));
+     }
+-    static NetBB compute(const Context *ctx, const NetInfo *net, const dict<IdString, BelId> *cell2bel = nullptr);
++    static NetBB compute(const Context *ctx, const NetInfo *net, const std::vector<BelId> *cell2bel = nullptr);
+ };
+ 
+ struct DetailPlacerState
+@@ -92,6 +92,9 @@ struct DetailPlacerState
+     std::vector<NetInfo *> flat_nets; // flat array of all nets in the design for fast referencing by index
+     std::vector<NetBB> last_bounds;
+     std::vector<std::vector<double>> last_tmg_costs;
++    // Part of the timing cost of each arc that only depends on its criticality; fixed until the next timing analysis
++    std::vector<std::vector<double>> last_tmg_weights;
++    int threads = 1; // for update_global_costs()
+     dict<IdString, NetBB> region_bounds;
+     TimingAnalyser tmg;
+ 
+@@ -102,8 +105,9 @@ struct DetailPlacerState
+     std::shared_timed_mutex archapi_mutex;
+ #endif
+ 
++    // cell2bel: by the udata of the cell
+     inline double get_timing_cost(const NetInfo *net, store_index<PortRef> user,
+-                                  const dict<IdString, BelId> *cell2bel = nullptr)
++                                  const std::vector<BelId> *cell2bel = nullptr)
+     {
+         if (!net->driver.cell)
+             return 0;
+@@ -118,11 +122,11 @@ struct DetailPlacerState
+             sink_pin = pin;
+             break;
+         }
+-        float crit = tmg.get_criticality(CellPortKey(sink));
+-        BelId src_bel = cell2bel ? cell2bel->at(net->driver.cell->name) : net->driver.cell->bel;
+-        BelId dst_bel = cell2bel ? cell2bel->at(sink.cell->name) : sink.cell->bel;
++        const double weight = last_tmg_weights.at(net->udata).at(user.idx());
++        BelId src_bel = cell2bel ? cell2bel->at(net->driver.cell->udata) : net->driver.cell->bel;
++        BelId dst_bel = cell2bel ? cell2bel->at(sink.cell->udata) : sink.cell->bel;
+         double delay = ctx->getDelayNS(ctx->predictDelay(ctx->getBelLocation(src_bel), driver_pin, ctx->getBelLocation(dst_bel), sink_pin));
+-        return delay * std::pow(crit, base_cfg.crit_exp);
++        return delay * weight;
+     }
+ 
+     inline bool skip_net(const NetInfo *net) const
+@@ -166,8 +170,8 @@ struct DetailPlacerThreadState
+     std::vector<std::vector<double>> arc_tmg_cost;
+     std::vector<bool> ignored_nets, tmg_ignored_nets;
+     bool arch_state_dirty = false;
+-    // Our local cell-bel map; that won't be affected by out-of-partition moves
+-    dict<IdString, BelId> local_cell2bel;
++    // Our local cell-bel map, by the udata of the cell; that won't be affected by out-of-partition moves
++    std::vector<BelId> local_cell2bel;
+ 
+     // Data on an inflight move
+     dict<IdString, std::pair<BelId, BelId>> moved_cells; // cell -> (old; new)
+diff --git a/common/place/parallel_refine.cc b/common/place/parallel_refine.cc
+index 28da015a..a44e6de3 100644
+--- a/common/place/parallel_refine.cc
++++ b/common/place/parallel_refine.cc
+@@ -48,7 +48,11 @@ struct GlobalState : DetailPlacerState
+ 
+ struct ThreadState : DetailPlacerThreadState
+ {
+-    ThreadState(Context *ctx, GlobalState &g, int idx) : DetailPlacerThreadState(ctx, g, idx), g(g) {};
++    ThreadState(Context *ctx, GlobalState &g, int idx) : DetailPlacerThreadState(ctx, g, idx), g(g)
++    {
++        // Otherwise all threads draw the same numbers, whatever the seed
++        rng.rngseed(ctx->rng64());
++    };
+     // Total made and accepted moved
+     GlobalState &g;
+     int n_move = 0, n_accept = 0;
+@@ -320,8 +324,9 @@ struct ThreadState : DetailPlacerThreadState
+             int x = t.first, y = t.second;
+             int lx = std::max(x - g.radius, p.x0), rx = std::min(x + g.radius, p.x1);
+             int by = std::max(y - g.radius, p.y0), ty = std::min(y + g.radius, p.y1);
+-            int xn = lx + ctx->rng((rx - lx) + 1);
+-            int yn = by + ctx->rng((ty - by) + 1);
++            // Not ctx->rng: all threads would share it, and the result would depend on their timing
++            int xn = lx + rng.rng((rx - lx) + 1);
++            int yn = by + rng.rng((ty - by) + 1);
+             ++n_move;
+             if (do_tile_swap(x, y, xn, yn)) {
+                 ++n_accept;
+@@ -375,6 +380,10 @@ struct ParallelRefine
+             net.second->udata = g.flat_nets.size();
+             g.flat_nets.push_back(net.second.get());
+         }
++        int cell_idx = 0;
++        for (auto &cell : ctx->cells)
++            cell.second->udata = cell_idx++;
++        g.threads = cfg.threads;
+         // Setup per thread context
+         for (int i = 0; i < cfg.threads; i++) {
+             t.emplace_back(ctx, g, i);
+@@ -461,9 +470,11 @@ struct ParallelRefine
+         g.update_global_costs();
+         double avg_wirelen = g.total_wirelen;
+         wirelen_t min_wirelen = g.total_wirelen;
++        // Stop when an iteration shortens the wires by less than this part. 0: only when it does not shorten them at all
++        const float min_gain = ctx->setting<float>("parallelRefine/minGain", 0.0f);
+         while (true) {
+             if (iter > 1) {
+-                if (g.total_wirelen >= min_wirelen) {
++                if (g.total_wirelen >= min_wirelen * (1.0 - min_gain)) {
+                     done = true;
+                 } else if (g.total_wirelen < min_wirelen) {
+                     min_wirelen = g.total_wirelen;

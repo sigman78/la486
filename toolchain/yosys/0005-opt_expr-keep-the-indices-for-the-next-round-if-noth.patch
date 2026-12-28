@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Mon, 28 Dec 2026 18:20:14 +0000
+Subject: [PATCH] opt_expr: keep the indices for the next round if nothing
+ changed
+
+---
+ passes/opt/opt_expr.cc | 38 ++++++++++++++++++++++++++++++++------
+ 1 file changed, 32 insertions(+), 6 deletions(-)
+
+diff --git a/passes/opt/opt_expr.cc b/passes/opt/opt_expr.cc
+index 547533d30..67b067cab 100644
+--- a/passes/opt/opt_expr.cc
++++ b/passes/opt/opt_expr.cc
+@@ -40,7 +40,7 @@ struct OptExprConfig
+ 	bool keepdc = false;
+ };
+ 
+-struct OptExprWorker
++struct OptExprWorker : public RTLIL::Monitor
+ {
+ 	RTLIL::Design *design;
+ 	OptExprConfig config;
+@@ -49,6 +49,17 @@ struct OptExprWorker
+ 	bool did_something = false;
+ 	SigMap assign_map;
+ 
++	// Indices for replace_const_cells(). They stay valid for the next round if this one changed nothing
++	bool index_valid = false;
++	dict<RTLIL::SigSpec, RTLIL::SigSpec> invert_map;
++	std::vector<RTLIL::Cell*> sorted_cells;
++	void build_index();
++
++	void notify_connect(RTLIL::Cell*, RTLIL::IdString, const RTLIL::SigSpec&, const RTLIL::SigSpec&) override { index_valid = false; }
++	void notify_connect(RTLIL::Module*, const RTLIL::SigSig&) override { index_valid = false; }
++	void notify_connect(RTLIL::Module*, const std::vector<RTLIL::SigSig>&) override { index_valid = false; }
++	void notify_blackout(RTLIL::Module*) override { index_valid = false; }
++
+ 	OptExprWorker(RTLIL::Design *design, const OptExprConfig &config) : design(design), config(config), ct(design) { }
+ 
+ 	void run(RTLIL::Module *mod);
+@@ -418,10 +429,11 @@ int get_highest_hot_index(RTLIL::SigSpec signal)
+ 	return -1;
+ }
+ 
+-void OptExprWorker::replace_const_cells(bool consume_x)
++void OptExprWorker::build_index()
+ {
++	index_valid = true;
+ 	assign_map.set(module);
+-	dict<RTLIL::SigSpec, RTLIL::SigSpec> invert_map;
++	invert_map.clear();
+ 
+ 	for (auto cell : module->cells()) {
+ 		if (design->selected(module, cell) && !cell->type.isPublic()) {
+@@ -553,8 +565,15 @@ void OptExprWorker::replace_const_cells(bool consume_x)
+ 		// ...unless this is a coarse-grained cell loop, but not a bit loop, in which case it won't, and all is good.
+ 		log("Couldn't topologically sort cells, optimizing module %s may take a longer time.\n", module);
+ 	}
++	sorted_cells.swap(cells.sorted);
++}
+ 
+-	for (auto cell : cells.sorted)
++void OptExprWorker::replace_const_cells(bool consume_x)
++{
++	if (!index_valid)
++		build_index();
++
++	for (auto cell : sorted_cells)
+ 	{
+ #define ACTION_DO(_p_, _s_) do { replace_cell(cell, input.as_string(), _p_, _s_); goto next_cell; } while (0)
+ #define ACTION_DO_Y(_v_) ACTION_DO(ID::Y, RTLIL::SigSpec(RTLIL::State::S ## _v_))
+@@ -2310,18 +2329,25 @@ void OptExprWorker::run(RTLIL::Module *mod)
+ 			design->scratchpad_set_bool("opt.did_something", true);
+ 	}
+ 
++	index_valid = false;
++	module->monitors.insert(this);
+ 	do {
+ 		do {
+ 			did_something = false;
+ 			replace_const_cells(false /* consume_x */);
+-			if (did_something)
++			if (did_something) {
++				index_valid = false;
+ 				design->scratchpad_set_bool("opt.did_something", true);
++			}
+ 		} while (did_something);
+ 		if (!config.keepdc)
+ 			replace_const_cells(true /* consume_x */);
+-		if (did_something)
++		if (did_something) {
++			index_valid = false;
+ 			design->scratchpad_set_bool("opt.did_something", true);
++		}
+ 	} while (did_something);
++	module->monitors.erase(this);
+ 
+ 	did_something = false;
+ 	replace_const_connections();

@@ -1,0 +1,380 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Mon, 28 Dec 2026 18:20:14 +0000
+Subject: [PATCH] HeAP: faster legalisation and equations
+
+The legalisation drew random places until one was allowed: now it draws the number of misses at once, with the same
+distribution. A flat table of the connections builds the equations. Setting placerHeap/maxIter.
+---
+ common/place/placer_heap.cc | 271 +++++++++++++++++++++++++-----------
+ 1 file changed, 186 insertions(+), 85 deletions(-)
+
+diff --git a/common/place/placer_heap.cc b/common/place/placer_heap.cc
+index 286ff64e..10e9c670 100644
+--- a/common/place/placer_heap.cc
++++ b/common/place/placer_heap.cc
+@@ -251,7 +251,9 @@ class HeAPPlacer
+                      cfg.cell_placement_timeout);
+         else
+             log_info("Running main analytical placer.\n");
+-        while (stalled < 5 && (solved_hpwl <= legal_hpwl * 0.8)) {
++        // Later iterations gain little; the refinement after this placer makes up for most of it
++        const int max_iter = ctx->setting<int>("placerHeap/maxIter", 1000);
++        while (iter < max_iter && stalled < 5 && (solved_hpwl <= legal_hpwl * 0.8)) {
+             // Alternate between particular bel types and all bels
+             for (auto &run : heap_runs) {
+                 auto run_startt = std::chrono::high_resolution_clock::now();
+@@ -723,8 +725,8 @@ class HeAPPlacer
+     // Build and solve in one direction
+     void build_solve_direction(bool yaxis, int iter)
+     {
++        EquationSystem<double> esx(solve_cells.size(), solve_cells.size());
+         for (int i = 0; i < 5; i++) {
+-            EquationSystem<double> esx(solve_cells.size(), solve_cells.size());
+             build_equations(esx, yaxis, iter);
+             solve_equations(esx, yaxis);
+         }
+@@ -871,6 +873,7 @@ class HeAPPlacer
+         for (auto &cluster : cluster2cells)
+             for (auto child : cluster.second)
+                 cell_to_var.at(child->udata) = cell_to_var.at(ctx->getClusterRootCell(cluster.first)->udata);
++        flatten_nets();
+         return row;
+     }
+ 
+@@ -901,6 +904,57 @@ class HeAPPlacer
+             func(usr.value, usr.index);
+     }
+ 
++    // The connections as build_equations() needs them. Neither the variables nor the criticalities change while the systems
++    // of one iteration are built and solved, so they are looked up once and not for each of the 2 x 5 systems.
++    struct FlatPort
++    {
++        int cell;     // index in cell_locs
++        unsigned var; // row and column of the cell or dont_solve
++        bool clustered;
++        int dx, dy;    // offset in the cluster
++        double factor; // of the weight, from the criticality; 1 for drivers
++    };
++    struct FlatNet
++    {
++        int first, last; // in flat_ports, the driver first
++        int users;
++    };
++    std::vector<FlatPort> flat_ports;
++    std::vector<FlatNet> flat_nets;
++
++    void flatten_nets()
++    {
++        flat_ports.clear();
++        flat_nets.clear();
++        for (auto &net : ctx->nets) {
++            NetInfo *ni = net.second.get();
++            if (ni->driver.cell == nullptr || ni->users.empty() || cell_locs.at(ni->driver.cell->udata).global)
++                continue;
++            FlatNet fn;
++            fn.first = int(flat_ports.size());
++            fn.users = ni->users.entries();
++            foreach_port(ni, [&](PortRef &port, store_index<PortRef> user_idx) {
++                FlatPort fp;
++                fp.cell = port.cell->udata;
++                fp.var = cell_to_var.at(port.cell->udata);
++                fp.clustered = port.cell->cluster != ClusterId();
++                fp.dx = fp.dy = 0;
++                if (fp.clustered) {
++                    Loc offset = ctx->getClusterOffset(port.cell);
++                    fp.dx = offset.x;
++                    fp.dy = offset.y;
++                }
++                fp.factor = 1.0;
++                if (user_idx)
++                    fp.factor = (1.0 + cfg.timingWeight * std::pow(tmg.get_criticality(CellPortKey(port)),
++                                                                   cfg.criticalityExponent));
++                flat_ports.push_back(fp);
++            });
++            fn.last = int(flat_ports.size());
++            flat_nets.push_back(fn);
++        }
++    }
++
+     // Build the system of equations for either X or Y
+     void build_equations(EquationSystem<double> &es, bool yaxis, int iter = -1)
+     {
+@@ -914,73 +968,61 @@ class HeAPPlacer
+ 
+         es.reset();
+ 
+-        for (auto &net : ctx->nets) {
+-            NetInfo *ni = net.second.get();
+-            if (ni->driver.cell == nullptr)
+-                continue;
+-            if (ni->users.empty())
+-                continue;
+-            if (cell_locs.at(ni->driver.cell->udata).global)
+-                continue;
++        std::vector<int> pos(cell_locs.size());
++        for (size_t i = 0; i < pos.size(); i++)
++            pos[i] = yaxis ? cell_locs[i].y : cell_locs[i].x;
++        const double scale = yaxis ? cfg.hpwl_scale_y : cfg.hpwl_scale_x;
++
++        auto stamp_equation = [&](const FlatPort &var, const FlatPort &eqn, double weight) {
++            if (eqn.var == dont_solve)
++                return;
++            int row = eqn.var;
++            if (var.var != dont_solve)
++                es.add_coeff(row, var.var, weight);
++            else
++                es.add_rhs(row, -pos[var.cell] * weight);
++            if (var.clustered)
++                es.add_rhs(row, -(yaxis ? var.dy : var.dx) * weight);
++        };
++
++        for (auto &net : flat_nets) {
+             // Find the bounds of the net in this axis, and the ports that correspond to these bounds
+-            PortRef *lbport = nullptr, *ubport = nullptr;
++            const FlatPort *lbport = nullptr, *ubport = nullptr;
+             int lbpos = std::numeric_limits<int>::max(), ubpos = std::numeric_limits<int>::min();
+-            foreach_port(ni, [&](PortRef &port, store_index<PortRef> user_idx) {
+-                int pos = cell_pos(port.cell);
+-                if (pos < lbpos) {
+-                    lbpos = pos;
+-                    lbport = &port;
++            const FlatPort *first = flat_ports.data() + net.first, *last = flat_ports.data() + net.last;
++            for (const FlatPort *port = first; port != last; port++) {
++                int p = pos[port->cell];
++                if (p < lbpos) {
++                    lbpos = p;
++                    lbport = port;
+                 }
+-                if (pos > ubpos) {
+-                    ubpos = pos;
+-                    ubport = &port;
++                if (p > ubpos) {
++                    ubpos = p;
++                    ubport = port;
+                 }
+-            });
++            }
+             NPNR_ASSERT(lbport != nullptr);
+             NPNR_ASSERT(ubport != nullptr);
+ 
+-            auto stamp_equation = [&](PortRef &var, PortRef &eqn, double weight) {
+-                if (cell_to_var.at(eqn.cell->udata) == dont_solve)
+-                    return;
+-                int row = cell_to_var.at(eqn.cell->udata);
+-                int v_pos = cell_pos(var.cell);
+-                if (cell_to_var.at(var.cell->udata) != dont_solve) {
+-                    es.add_coeff(row, cell_to_var.at(var.cell->udata), weight);
+-                } else {
+-                    es.add_rhs(row, -v_pos * weight);
+-                }
+-                if (var.cell->cluster != ClusterId()) {
+-                    Loc offset = ctx->getClusterOffset(var.cell);
+-                    es.add_rhs(row, -(yaxis ? offset.y : offset.x) * weight);
+-                }
+-            };
+-
+             // Add all relevant connections to the matrix
+-            foreach_port(ni, [&](PortRef &port, store_index<PortRef> user_idx) {
+-                int this_pos = cell_pos(port.cell);
+-                auto process_arc = [&](PortRef *other) {
+-                    if (other == &port)
+-                        return;
+-                    int o_pos = cell_pos(other->cell);
+-                    double weight = 1.0 / (ni->users.entries() *
+-                                           std::max<double>(1, (yaxis ? cfg.hpwl_scale_y : cfg.hpwl_scale_x) *
+-                                                                       std::abs(o_pos - this_pos)));
+-
+-                    if (user_idx) {
+-                        weight *= (1.0 + cfg.timingWeight * std::pow(tmg.get_criticality(CellPortKey(port)),
+-                                                                     cfg.criticalityExponent));
+-                    }
++            for (const FlatPort *port = first; port != last; port++) {
++                int this_pos = pos[port->cell];
++                for (const FlatPort *other : {lbport, ubport}) {
++                    if (other == port)
++                        continue;
++                    double weight =
++                            1.0 / (net.users * std::max<double>(1, scale * std::abs(pos[other->cell] - this_pos)));
++                    if (port != first)
++                        weight *= port->factor;
+ 
+                     // If cell 0 is not fixed, it will stamp +w on its equation and -w on the other end's equation,
+                     // if the other end isn't fixed
+-                    stamp_equation(port, port, weight);
+-                    stamp_equation(port, *other, -weight);
++                    stamp_equation(*port, *port, weight);
++                    stamp_equation(*port, *other, -weight);
+                     stamp_equation(*other, *other, weight);
+-                    stamp_equation(*other, port, -weight);
+-                };
+-                process_arc(lbport);
+-                process_arc(ubport);
+-            });
++                    stamp_equation(*other, *port, -weight);
++                }
++            }
+         }
+         if (iter != -1) {
+             float alpha = cfg.alpha;
+@@ -1090,6 +1132,54 @@ class HeAPPlacer
+         }
+     };
+ 
++    // Which tiles have a place for a type of cell, to count and pick them in a rectangle
++    struct UsefulTiles
++    {
++        int w = 0, h = 0;
++        std::vector<int> sum;             // of the useful tiles left of and below each point
++        std::vector<std::vector<int>> ys; // of the useful tiles in each column
++
++        void build(const FastBels::FastBelsData &fb)
++        {
++            w = int(fb.size());
++            for (auto &col : fb)
++                h = std::max(h, int(col.size()));
++            sum.assign((w + 1) * (h + 1), 0);
++            ys.resize(w);
++            for (int x = 0; x < w; x++) {
++                for (int y = 0; y < h; y++) {
++                    bool useful = y < int(fb.at(x).size()) && !fb.at(x).at(y).empty();
++                    if (useful)
++                        ys[x].push_back(y);
++                    at(x + 1, y + 1) = at(x, y + 1) + at(x + 1, y) - at(x, y) + (useful ? 1 : 0);
++                }
++            }
++        }
++        int &at(int x, int y) { return sum[x * (h + 1) + y]; }
++
++        // Number of useful tiles in a rectangle, borders included
++        int count(int x0, int y0, int x1, int y1)
++        {
++            x0 = std::max(x0, 0), y0 = std::max(y0, 0), x1 = std::min(x1, w - 1), y1 = std::min(y1, h - 1);
++            if (x0 > x1 || y0 > y1)
++                return 0;
++            return at(x1 + 1, y1 + 1) - at(x0, y1 + 1) - at(x1 + 1, y0) + at(x0, y0);
++        }
++
++        // The n-th useful tile in a rectangle
++        std::pair<int, int> pick(int n, int x0, int y0, int x1, int y1)
++        {
++            for (int x = std::max(x0, 0); x <= std::min(x1, w - 1); x++) {
++                int here = count(x, y0, x, y1);
++                if (n < here)
++                    return {x, *(std::lower_bound(ys[x].begin(), ys[x].end(), y0) + n)};
++                n -= here;
++            }
++            NPNR_ASSERT_FALSE("no such tile");
++        }
++    };
++    dict<const FastBels::FastBelsData *, UsefulTiles, hash_ptr_ops> useful_tiles;
++
+     class StrictLegaliser
+     {
+       public:
+@@ -1150,6 +1240,9 @@ class HeAPPlacer
+         void legalise_cell(CellInfo *ci)
+         {
+             p->fast_bels.getBelsForCellType(ci->type, &fb);
++            UsefulTiles &tiles = p->useful_tiles[fb];
++            if (tiles.sum.empty())
++                tiles.build(*fb);
+             radius = 0;
+             iter = 0;
+             iter_at_radius = 0;
+@@ -1209,32 +1302,45 @@ class HeAPPlacer
+                               "utilisation. Use `--placer-heap-cell-placement-timeout` to change the number of "
+                               "attempts.\n",
+                               ctx->nameOf(ci), ci->type.c_str(ctx), total_iters_for_cell);
+-                int nx, ny;
+-                std::tie(nx, ny) = pick_random_loc_for_cell(ci);
+-
+-                iter++;
+-                iter_at_radius++;
++                int nx = -1, ny = -1;
++                int x0, y0, x1, y1;
++                get_search_box(ci, x0, y0, x1, y1);
++                const int64_t area = int64_t(x1 - x0 + 1) * (y1 - y0 + 1);
++                const int useful = tiles.count(x0, y0, x1, y1);
++
++                if (useful * 4 >= area) {
++                    // Pick a random X and Y location within our search radius / search box
++                    nx = ctx->rng(x1 - x0 + 1) + x0;
++                    ny = ctx->rng(y1 - y0 + 1) + y0;
++                    iter++;
++                    iter_at_radius++;
++                } else {
++                    // Most picks would miss, and for types with few places nearly all time went into those. So draw how
++                    // many misses there would be before the first hit, and then one of the useful tiles
++                    const int left = 10 * (radius + 1) - iter; // the last of these picks makes the radius grow
++                    int misses = left;
++                    if (useful > 0) {
++                        double u = double((ctx->rng64() >> 11) + 1) / 9007199254740992.0; // in (0, 1]
++                        double m = std::log(u) / std::log1p(-double(useful) / double(area));
++                        if (m < left)
++                            misses = int(m);
++                    }
++                    if (misses < left)
++                        std::tie(nx, ny) = tiles.pick(ctx->rng(useful), x0, y0, x1, y1);
++                    iter += std::min(misses + 1, left);
++                    iter_at_radius += std::min(misses + 1, left);
++                }
+                 if (iter >= (10 * (radius + 1))) {
+                     // No luck yet, increase radius
+                     radius = std::min(std::max(p->max_x, p->max_y), radius + 1);
+                     while (radius < std::max(p->max_x, p->max_y)) {
+                         // Keep increasing the radius until it will actually increase the number of cells we are
+                         // checking (e.g. BRAM and DSP will not be in all cols/rows), so we don't waste effort
+-                        for (int x = std::max(0, p->cell_locs.at(ci->udata).x - radius);
+-                             x <= std::min(p->max_x, p->cell_locs.at(ci->udata).x + radius); x++) {
+-                            if (x >= int(fb->size()))
+-                                break;
+-                            for (int y = std::max(0, p->cell_locs.at(ci->udata).y - radius);
+-                                 y <= std::min(p->max_y, p->cell_locs.at(ci->udata).y + radius); y++) {
+-                                if (y >= int(fb->at(x).size()))
+-                                    break;
+-                                if (fb->at(x).at(y).size() > 0)
+-                                    goto notempty;
+-                            }
+-                        }
++                        const auto &loc = p->cell_locs.at(ci->udata);
++                        if (tiles.count(loc.x - radius, loc.y - radius, loc.x + radius, loc.y + radius) > 0)
++                            break;
+                         radius = std::min(std::max(p->max_x, p->max_y), radius + 1);
+                     }
+-                notempty:
+                     iter_at_radius = 0;
+                     iter = 0;
+                 }
+@@ -1300,14 +1406,14 @@ class HeAPPlacer
+         unsigned dont_solve = std::numeric_limits<unsigned>::max();
+         std::priority_queue<std::pair<int, IdString>> remaining;
+ 
+-        std::pair<int, int> pick_random_loc_for_cell(CellInfo *ci)
++        void get_search_box(CellInfo *ci, int &x0, int &y0, int &x1, int &y1)
+         {
+             // Determine a search radius around the solver location (which increases over time) that is clamped to
+             // the region constraint for the cell (if applicable)
+-            int x0 = std::max(p->cell_locs.at(ci->udata).x - radius, 0);
+-            int y0 = std::max(p->cell_locs.at(ci->udata).y - radius, 0);
+-            int x1 = p->cell_locs.at(ci->udata).x + radius;
+-            int y1 = p->cell_locs.at(ci->udata).y + radius;
++            x0 = std::max(p->cell_locs.at(ci->udata).x - radius, 0);
++            y0 = std::max(p->cell_locs.at(ci->udata).y - radius, 0);
++            x1 = p->cell_locs.at(ci->udata).x + radius;
++            y1 = p->cell_locs.at(ci->udata).y + radius;
+ 
+             if (ci->region != nullptr) {
+                 auto &r = p->constraint_region_bounds[ci->region->name];
+@@ -1321,11 +1427,6 @@ class HeAPPlacer
+                 if (y0 > y1)
+                     std::swap(y0, y1);
+             }
+-
+-            // Pick a random X and Y location within our search radius / search box
+-            int nx = ctx->rng(x1 - x0 + 1) + x0;
+-            int ny = ctx->rng(y1 - y0 + 1) + y0;
+-            return std::make_pair(nx, ny);
+         }
+ 
+         void try_place_cell(CellInfo *ci, int nx, int ny, int ctrl_set_group = -1)
