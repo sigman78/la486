@@ -317,6 +317,7 @@ def main():
         p.error("files and a target folder, or --install")
     if a.get and (a.install or not a.what or not os.path.isdir(a.what[-1])):
         p.error("--get takes files on the PC and a folder here")
+    line = None
     try:
         folders, files = collect(a.what[:-1], a.what[-1]) if a.what and not a.get else ([], [])
         # fpga-lease, where it is installed, hands a board that several people or programs share to one of them at a time
@@ -347,6 +348,11 @@ def main():
         if a.quit:
             line.ask("X", tries=2)
     except Failed as e:
+        if a.quit and line:
+            try:
+                line.ask("X", seconds=1.0, tries=2)
+            except Failed:
+                pass
         print()
         sys.exit(f"send.py: {e}")
 

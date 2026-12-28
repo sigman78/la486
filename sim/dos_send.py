@@ -280,8 +280,9 @@ else:
         check(pc.ctl == (3 if fast else 0), "at the rate that it should be")
         pc.deaf = 0
         code, text, _ = send(pc, "--get", "C:\\G\\DOOM00.PCX", D + "/here", rate=QUICK); check(code == 1 and "--force" in text, "a file that is here stays: " + text)
-        code, text, _ = send(pc, "--get", "C:\\G\\DOOM01.PCX", D + "/here", rate=QUICK)
+        code, text, _ = send(pc, "--get", "C:\\G\\DOOM01.PCX", D + "/here", "--quit", rate=QUICK); time.sleep(0.3)
         check(code == 1 and "not found" in text and not os.path.exists(D + "/here/DOOM01.PCX"), "one that is not on the PC: " + text)
+        check(getattr(pc, "result", None) == 0 and pc.ctl == 0, "--quit ends the receiver after an error, too")
         code, text, _ = send(pc, T + "/game.exe", "C:\\G", rate=QUICK); check(code == 0 and same(T + "/game.exe", D + "/c/G/GAME.EXE"), "sending still works after it")
         import send as tool                              # a run whose first number is the last one's: RECV.COM takes that for a repeated question
         line = tool.Line(pc.port, QUICK); tool.find(line, 2); line.ask("V", b"C:\\G\\EMPTY"); last = line.number
