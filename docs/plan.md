@@ -83,13 +83,14 @@ It shares pins with the SD card. Later uses, in order of value: Bluetooth keyboa
 
 ## Speed
 
-| | open486 at 100 MHz | Here at 40 MHz, *estimate* |
-|---|---|---|
-| TOPBENCH | 471 | 190; upstream puts a fast 486DX2-66 at 173 |
-| 3DBench 1.0c | 95.6 | 38 |
-| Doom, full detail | 50.4 fps | 20 fps |
+| | open486 at 100 MHz | Here at 40 MHz, *estimate* | Measured on the board, 37.5 MHz |
+|---|---|---|---|
+| TOPBENCH | 471 | 190; upstream puts a fast 486DX2-66 at 173 | |
+| 3DBench 1.0c | 95.6 | 38 | |
+| Doom, full detail | 50.4 fps | 20 fps | 19.6 fps |
 
-The left column is upstream's own; the right one is scaled with the clock. Nothing has been benchmarked on the ULX3S yet.
+The left column is upstream's own; the estimate is scaled with the clock. Measured so far is only Doom: the shareware version's
+`doom -timedemo demo3` with sound and the status bar, 2134 frames in 3815 ticks of 1/35 s.
 
 The worst paths start at the output of a level 1 cache RAM, and more than half of their time is wiring. The first steps toward 50 MHz:
 
