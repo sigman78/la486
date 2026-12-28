@@ -67,6 +67,7 @@ Measured on the board, with the CPU at 37.5 MHz. In TOPBENCH's own database that
 
 ## License
 
-[MIT](LICENSE), with two exceptions: `patches/` changes open486 and is under its Apache License 2.0, and `rtl/pccfpga/` comes from
-[pccfpga](https://github.com/sigman78/pccfpga) under [its own MIT license](rtl/pccfpga/LICENSE). open486 itself is not in this repository;
+[MIT](LICENSE), with three exceptions: `patches/` changes open486 and is under its Apache License 2.0, the patches in `toolchain/` change yosys
+and nextpnr and are under their ISC license, and `rtl/pccfpga/` comes from [pccfpga](https://github.com/sigman78/pccfpga) under
+[its own MIT license](rtl/pccfpga/LICENSE). open486 itself is not in this repository;
 the build fetches it.

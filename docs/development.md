@@ -12,6 +12,7 @@ How to simulate, build and test la486. The [README](../README.md) has the short 
 | `rtl/pccfpga/` | SDRAM controller, DVI output, PLLs and helpers from [pccfpga](https://github.com/sigman78/pccfpga) |
 | `rtl/test/` | small bitstreams that test picture and sound, or the USB port, alone |
 | `synth/` | the build script, the pin file, a check of the memories' contents |
+| `toolchain/` | optional: patches for a faster yosys and nextpnr, and how to build them |
 | `sim/` | the PC and the whole board in Verilator, models of SDRAM, monitor and USB devices, tests |
 | `dos/` | DOS programs: the receiver for `tools/send.py`, the keyboard port's logger, one that hides missing VESA modes |
 | `tools/` | programs for the computer at the other end of the USB cable |
@@ -80,6 +81,10 @@ openFPGALoader -b ulx3s build/ulx3s/ulx3s_pc.bit        # until power-off
 
 yosys takes 4 minutes, nextpnr from 20 minutes to more than an hour with 2 GB of memory per seed. `SEEDS="1 2"` runs fewer of them,
 `LIMIT=10800` gives them more seconds, and `synth`, `place` or `pack` as argument runs one stage.
+
+`FAST=1 synth/build.sh` is an optional way that takes about 10 minutes on a PC with 16 cores -> `build/ulx3s_fast/ulx3s_pc.bit`. It uses a patched
+yosys and nextpnr, ready to download or to build: [toolchain/](../toolchain/README.md). The CPU's clock comes out a little lower, 38 to 42 MHz where
+37.5 are needed.
 
 ## Make an SD card
 
