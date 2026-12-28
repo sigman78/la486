@@ -1,0 +1,447 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SiGMan <476989+sigman78@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 21:19:30 -0800
+Subject: [PATCH] A clock chip with a battery (MCP7940N) keeps the PC's time
+
+HOST_PORT has its two wires at port 20Ah; the BIOS sets the PC's clock from it at every POST and passes on what INT 1Ah and Setup set.
+---
+ bios/sys/hwclock.S      | 244 ++++++++++++++++++++++++++++++++++++++++
+ bios/sys/inc/sys.inc    |   1 +
+ bios/sys/settings.S     |  16 ++-
+ bios/sys/setup.S        |   1 +
+ bios/sys/sysbios.S      |   1 +
+ bios/sys/time.S         |   2 +
+ hw/rtl/port/host_port.v |  18 ++-
+ hw/rtl/top/pc_soc.v     |   9 +-
+ 8 files changed, 287 insertions(+), 5 deletions(-)
+ create mode 100644 bios/sys/hwclock.S
+
+diff --git a/bios/sys/hwclock.S b/bios/sys/hwclock.S
+new file mode 100644
+index 0000000..12a37de
+--- /dev/null
++++ b/bios/sys/hwclock.S
+@@ -0,0 +1,244 @@
++# Copyright 2026 SiGMan - Apache License 2.0 (see LICENSE)
++#
++# A clock chip with a battery (MCP7940N) on two wires, behind port 20Ah (hw/rtl/port/host_port.v, RTC_I2C):
++#   write  bit 0 SCL, bit 1 SDA: 1 lets go of the wire, 0 pulls it down
++#   read   { 101000, SDA, SCL } as they are
++# The PC's own clock (rtc146818.v) runs as ever and is what programs see. The chip sets it at every POST (hc_load), and gets the
++# time whenever somebody sets it: INT 1Ah 03h / 05h - DOS's TIME and DATE - and Setup (hc_save).
++# A chip that never got the time (its oscillator is off), is not there or says nonsense changes nothing.
++        .set P_I2C,     0x20A
++        .set HC_ADDR,   0xDE                    # (+ 1: read)
++        # its registers: 0 seconds (bit 7: run), 1 minutes, 2 hours (bit 6: 12 h), 3 day of the week (bit 5: it runs, bit 3: use
++        # the battery), 4 day, 5 month (bit 5: leap year), 6 year
++
++# CF = no such port
++hc_port:
++        push    ax
++        push    dx
++        mov     dx, P_I2C
++        in      al, dx
++        and     al, 0xFC
++        cmp     al, 0xA0
++        pop     dx
++        pop     ax
++        je      1f
++        stc
++1:      ret
++
++# the wires as BL says, then up to 15 us (one change of port 61h's refresh bit); AL = the wires
++hc_out: push    cx
++        push    dx
++        mov     dx, P_I2C
++        mov     al, bl
++        out     dx, al
++        in      al, 0x61
++        mov     ah, al
++        mov     cx, 2000
++1:      in      al, 0x61
++        xor     al, ah
++        test    al, 0x10
++        loopz   1b
++        in      al, dx
++        pop     dx
++        pop     cx
++        ret
++hc_start:
++        or      bl, 2
++        call    hc_out
++        or      bl, 1
++        call    hc_out
++        and     bl, 0xFD
++        call    hc_out
++        and     bl, 0xFE
++        jmp     hc_out
++hc_stop:
++        and     bl, 0xFC
++        call    hc_out
++        or      bl, 1
++        call    hc_out
++        or      bl, 2
++        jmp     hc_out
++# AH, then bit 7 of AL as the ninth bit (the acknowledge); AL = the byte that was on the wire, CF = its ninth bit
++hc_byte:
++        push    cx
++        mov     cx, 9
++1:      and     bl, 0xFC
++        shl     ax, 1
++        jnc     2f
++        or      bl, 2
++2:      push    ax
++        call    hc_out
++        or      bl, 1
++        call    hc_out
++        shr     al, 2                           # CF = SDA
++        pop     ax
++        adc     ax, 0
++        push    ax
++        and     bl, 0xFE
++        call    hc_out
++        pop     ax
++        loop    1b
++        shr     ax, 1
++        pop     cx
++        ret
++# START, the chip, register AL. CF = nobody there
++hc_reg: push    ax
++        call    hc_start
++        mov     ax, HC_ADDR << 8 | 0x80
++        call    hc_byte
++        pop     ax
++        jc      1f
++        mov     ah, al
++        mov     al, 0x80
++        call    hc_byte
++1:      ret
++# registers 0-6 -> SS:BP. CF = nobody there
++hc_read:
++        xor     al, al
++        call    hc_reg
++        jc      3f
++        call    hc_start
++        mov     ax, (HC_ADDR + 1) << 8 | 0x80
++        call    hc_byte
++        jc      3f
++        xor     si, si
++1:      mov     ax, 0xFF00
++        cmp     si, 6
++        jb      2f
++        mov     al, 0x80                        # the last one: enough
++2:      call    hc_byte
++        mov     [bp + si], al
++        inc     si
++        cmp     si, 7
++        jb      1b
++        clc
++3:      pushf
++        call    hc_stop
++        popf
++        ret
++
++# the chip's time -> the PC's clock. CF = it has none
++hc_load:
++        call    hc_port
++        jc      1f
++        pusha
++        sub     sp, 14
++        mov     bp, sp
++        mov     bl, 3
++        mov     cx, 9                           # somebody may be in the middle of a byte: a reset came
++2:      and     bl, 0xFE
++        call    hc_out
++        or      bl, 1
++        call    hc_out
++        loop    2b
++        call    hc_stop
++        mov     di, 5                           # until two readings are the same
++3:      call    hc_read
++        jc      8f
++        mov     eax, [bp]
++        mov     edx, [bp + 3]
++        xchg    eax, [bp + 7]
++        xchg    edx, [bp + 10]
++        dec     di
++        jz      8f
++        cmp     di, 4
++        je      3b
++        cmp     eax, [bp + 7]
++        jne     3b
++        cmp     edx, [bp + 10]
++        jne     3b
++        test    byte ptr [bp], 0x80             # it runs, 24 hours
++        jz      8f
++        test    byte ptr [bp + 3], 0x20
++        jz      8f
++        test    byte ptr [bp + 2], 0x40
++        jnz     8f
++        xor     si, si
++4:      mov     al, [bp + si]
++        and     al, cs:[hc_mask + si]
++        mov     [bp + si], al
++        cmp     al, cs:[hc_max + si]
++        ja      8f
++        and     al, 0x0F
++        cmp     al, 9
++        ja      8f
++        inc     si
++        cmp     si, 7
++        jb      4b
++        cmp     byte ptr [bp + 4], 0
++        je      8f
++        cmp     byte ptr [bp + 5], 0
++        je      8f
++        call    rtc_set_begin
++        mov     al, 0x32                        # the century
++        mov     ah, 0x20
++        cmp     byte ptr [bp + 6], 0x80
++        jb      5f
++        mov     ah, 0x19
++5:      call    cmos_write
++        xor     si, si
++6:      mov     al, cs:[hc_cmos + si]
++        mov     ah, [bp + si]
++        call    cmos_write
++        inc     si
++        cmp     si, 7
++        jb      6b
++        call    rtc_set_end
++        clc
++        jmp     9f
++8:      stc
++9:      lea     sp, [bp + 14]                   # (flags as they are)
++        popa
++1:      ret
++
++# the PC's clock -> the chip
++hc_save:
++        call    hc_port
++        jc      1f
++        pusha
++        sub     sp, 8
++        mov     bp, sp
++        call    rtc_wait_uip
++        xor     si, si
++2:      mov     al, cs:[hc_cmos + si]
++        call    cmos_read
++        mov     [bp + si], al
++        inc     si
++        cmp     si, 7
++        jb      2b
++        mov     byte ptr [bp + 3], 0x09         # use the battery
++        mov     bl, 3
++        xor     al, al                          # stand still
++        call    hc_reg
++        jc      8f
++        mov     ax, 0x0080
++        call    hc_byte
++        call    hc_stop
++        mov     al, 1
++        call    hc_reg
++        jc      8f
++        mov     si, 1
++3:      mov     ah, [bp + si]
++        mov     al, 0x80
++        call    hc_byte
++        inc     si
++        cmp     si, 7
++        jb      3b
++        call    hc_stop
++        xor     al, al                          # and run
++        call    hc_reg
++        jc      8f
++        mov     ah, [bp]
++        or      ah, 0x80
++        mov     al, 0x80
++        call    hc_byte
++8:      call    hc_stop
++        add     sp, 8
++        popa
++1:      ret
++
++        .section .rodata
++hc_mask: .byte 0x7F, 0x7F, 0x3F, 0x07, 0x3F, 0x1F, 0xFF
++hc_max:  .byte 0x59, 0x59, 0x23, 0x07, 0x31, 0x12, 0x99
++hc_cmos: .byte 0x00, 0x02, 0x04, 0x06, 0x07, 0x08, 0x09
++        .text
+diff --git a/bios/sys/inc/sys.inc b/bios/sys/inc/sys.inc
+index d10674e..af55b62 100644
+--- a/bios/sys/inc/sys.inc
++++ b/bios/sys/inc/sys.inc
+@@ -130,6 +130,7 @@
+ 
+         .set E_VIDEO,     0xA1          # 1: a VGA BIOS answered (POST messages go to the screen)
+         .set E_LOGO,      0xA2          # 1: the POST logo is on screen (its glyphs loaded)
++        .set E_HWCLK,     0xA3          # 1: the clock came from the clock chip (hwclock.S)
+         .set E_OLD10,     0xA4          # INT 10h before the logo hook (far pointer; logo.S)
+         .set E_POS,       0xA8          # display positions (10 bytes: H, V per mode group; pos.S)
+         .set E_HD_CARD,   0xB4          # the SD card's size in sectors, at most the cap (dword; 0: unknown)
+diff --git a/bios/sys/settings.S b/bios/sys/settings.S
+index 2a3feaa..c0cd0a1 100644
+--- a/bios/sys/settings.S
++++ b/bios/sys/settings.S
+@@ -21,6 +21,12 @@
+ 
+ init_settings:
+         EBDA_SEG ds
++        call    hc_load                 # a clock chip knows the time better than any record
++        setnc   ds:[E_HWCLK]
++        jc      1f
++        lea     si, msg_hwclock
++        call    puts_con
++1:
+         mov     di, E_SETTINGS
+         mov     bl, 0x40
+         xor     dx, dx                  # sum of 40h-4Dh
+@@ -70,8 +76,11 @@ init_settings:
+         mov     ax, ds:[NV_FREC + 6]
+         mov     ds:[E_SETTINGS + 4], ax
+ 61:
++        cmp     byte ptr ds:[E_HWCLK], 0
++        jne     62f
+         mov     si, NV_REC + 6
+         call    rtc_set
++62:
+         mov     al, ds:[NV_REC + 3]
+         call    settings_store
+         lea     si, msg_nv_loaded
+@@ -92,7 +101,11 @@ init_settings:
+ clock_save:
+         call    nv_present
+         jc      9f
+-        call    rtc_wait_uip
++        cmp     byte ptr ds:[E_HWCLK], 0        # (nothing to keep then: only the scan)
++        je      1f
++        call    nv_load
++        ret
++1:      call    rtc_wait_uip
+         xor     bx, bx
+ 1:      mov     al, cs:[rtc_regs + bx]
+         call    cmos_read
+@@ -218,5 +231,6 @@ puts_con:
+         .section .rodata
+ rtc_regs: .byte 0x09, 0x32, 0x08, 0x07, 0x04, 0x02
+ msg_nv_loaded: .asciz "Settings restored from flash"
++msg_hwclock:   .asciz "Clock set from the clock chip"
+ msg_nv_clock:  .asciz "Clock saved to flash"
+         .text
+diff --git a/bios/sys/setup.S b/bios/sys/setup.S
+index 8132290..583b69f 100644
+--- a/bios/sys/setup.S
++++ b/bios/sys/setup.S
+@@ -241,6 +241,7 @@ su_save:
+         je      3f
+         mov     si, NV_NEW + 6
+         call    rtc_set
++        call    hc_save
+ 3:      call    su_cdsave
+         mov     al, ds:[SU_DISK]
+         mov     ds:[E_SETTINGS + 3], al
+diff --git a/bios/sys/sysbios.S b/bios/sys/sysbios.S
+index 2794fb5..5995535 100644
+--- a/bios/sys/sysbios.S
++++ b/bios/sys/sysbios.S
+@@ -27,6 +27,7 @@
+         .include "time.S"
+         .include "misc.S"
+         .include "nv.S"
++        .include "hwclock.S"
+         .include "settings.S"
+         .include "logo.S"
+         .include "setup.S"
+diff --git a/bios/sys/time.S b/bios/sys/time.S
+index 169984f..40c06ff 100644
+--- a/bios/sys/time.S
++++ b/bios/sys/time.S
+@@ -147,6 +147,7 @@ t_set_time:                             # 03h
+         or      ah, al
+         mov     al, 0x0B
+         call    cmos_write
++        call    hc_save
+         jmp     t_out
+ t_read_date:                            # 04h: CH century, CL year, DH month, DL day
+         call    rtc_wait_uip
+@@ -178,6 +179,7 @@ t_set_date:                             # 05h
+         mov     ah, dl
+         call    cmos_write
+         call    rtc_set_end
++        call    hc_save
+         jmp     t_out
+ t_set_alarm:                            # 06h: CH hours, CL minutes, DH seconds
+         mov     al, 0x0B
+diff --git a/hw/rtl/port/host_port.v b/hw/rtl/port/host_port.v
+index 0566c3a..b9f16c0 100644
+--- a/hw/rtl/port/host_port.v
++++ b/hw/rtl/port/host_port.v
+@@ -8,7 +8,10 @@
+ //               the byte was taken: "in ax, dx" and a look at bit 0 of ah is all that a loop needs
+ //   209h write  bit 0: take the bytes (they are not typed any more), bit 1: fast. Empties the FIFO, clears the overflow.
+ //
+-// A reset of the PC brings back the slow rate and the typing.
++//   20Ah        two wires for a clock chip (I2C, bios/sys/hwclock.S). Write: bit 0 SCL, bit 1 SDA, 1 lets go, 0 pulls down.
++//               Read: { 101000, SDA, SCL } as they are
++//
++// A reset of the PC brings back the slow rate and the typing, and lets go of the wires.
+ // A bit's length is counted in half clocks, so 3 Mbit/s is exact at 37.5 MHz (12.5 clocks).
+ module host_port #(
+     parameter CLK_HZ       = 50_000_000,
+@@ -34,7 +37,12 @@ module host_port #(
+     input               tx_valid,
+     input       [7:0]   tx_data,
+     output              tx_ready,
+-    output reg          tx
++    output reg          tx,
++
++    output reg          scl_low,
++    output reg          sda_low,
++    input               scl,
++    input               sda
+ );
+ 
+ localparam [15:0] SLOW2 = 2 * CLKS_PER_BIT;
+@@ -111,9 +119,13 @@ always @(posedge clk) begin
+ end
+ 
+ // ---------------------------------------------------------------- the ports
++reg  [1:0]  wires, wires_s;                     // { SDA, SCL }
+ always @(posedge clk) begin
+     io_readdatavalid <= io_read && sel && rst_n;
+-    io_readdata      <= { 16'hFFFF, 4'hA, !tx_ready || tx_valid, overflow, fast, there, head };
++    io_readdata      <= { 8'hFF, 6'b101000, wires, 4'hA, !tx_ready || tx_valid, overflow, fast, there, head };
++    { wires, wires_s } <= { wires_s, sda, scl };
++    if (!rst_n) begin scl_low <= 1'b0; sda_low <= 1'b0; end
++    else if (io_write && sel && io_byteenable[2]) begin scl_low <= !io_writedata[16]; sda_low <= !io_writedata[17]; end
+     if (!rst_n) begin take <= 1'b0; fast <= 1'b0; end
+     else if (wr_ctl) begin take <= io_writedata[8]; fast <= io_writedata[9]; end
+ end
+diff --git a/hw/rtl/top/pc_soc.v b/hw/rtl/top/pc_soc.v
+index fbf4f8b..20f9876 100644
+--- a/hw/rtl/top/pc_soc.v
++++ b/hw/rtl/top/pc_soc.v
+@@ -56,6 +56,11 @@ module pc_soc #(
+     output              spi_sck,
+     output              spi_mosi,
+     input               spi_miso,
++    // HOST_PORT: a clock chip's two wires (port 20Ah)
++    output              i2c_scl_low,
++    output              i2c_sda_low,
++    input               i2c_scl,
++    input               i2c_sda,
+ 
+     output              vga_hs,
+     output              vga_vs,
+@@ -1896,9 +1901,11 @@ host_port #(.CLK_HZ(CLK_HZ), .CLKS_PER_BIT(CLKS_PER_BIT)) host (
+     .io_address(io_address), .io_byteenable(io_byteenable), .io_read(io_read), .io_write(io_write), .io_writedata(io_writedata),
+     .sel(sel_host), .io_readdatavalid(xio_readdatavalid), .io_readdata(xio_readdata),
+     .rx(uart_rx), .key_valid(urx_valid), .key_data(urx_data),
+-    .tx_valid(console_wr || dbg_valid), .tx_data(console_wr ? io_byte : dbg_data), .tx_ready(uart_ready), .tx(uart_tx)
++    .tx_valid(console_wr || dbg_valid), .tx_data(console_wr ? io_byte : dbg_data), .tx_ready(uart_ready), .tx(uart_tx),
++    .scl_low(i2c_scl_low), .sda_low(i2c_sda_low), .scl(i2c_scl), .sda(i2c_sda)
+ );
+ `else
++assign i2c_scl_low = 1'b0, i2c_sda_low = 1'b0;
+ assign sel_host = 1'b0, xio_readdatavalid = 1'b0, xio_readdata = 32'd0;
+ uart_tx #(.CLKS_PER_BIT(CLKS_PER_BIT)) uart (
+     .clk  (clk),

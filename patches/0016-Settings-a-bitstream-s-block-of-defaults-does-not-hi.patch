@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SiGMan <476989+sigman78@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 21:27:02 -0800
+Subject: [PATCH] Settings: a bitstream's block of defaults does not hide the
+ settings flash
+
+mkbootcfg.py --defaults signs the CMOS settings block 'D'. With 'V' the BIOS takes a power-up for a restart and never looks for a record.
+---
+ bios/sys/settings.S | 20 ++++++++++++++++----
+ tools/mkbootcfg.py  |  7 ++++---
+ 2 files changed, 20 insertions(+), 7 deletions(-)
+
+diff --git a/bios/sys/settings.S b/bios/sys/settings.S
+index c0cd0a1..8935f90 100644
+--- a/bios/sys/settings.S
++++ b/bios/sys/settings.S
+@@ -1,7 +1,8 @@
+ # Copyright 2026 Vayner Systems - Apache License 2.0 (see LICENSE / NOTICE)
+ #
+ # Settings block in CMOS 40h-4Fh (docs/SYS_BIOS.md), copied to the EBDA (E_SETTINGS) at POST, written by Setup.
+-#   40h  signature 'V' (56h)          41h  layout version (1)
++#   40h  signature 'V' (56h), or 'D' (44h): the bitstream's defaults (mkbootcfg.py --defaults), see below
++#                41h  layout version (1)
+ #   42h  flags: bit 0 NumLock on at boot, bit 1 quick boot (0.5 s logo instead of 5 s; default 0)
+ #   43h  hardware: bit 0 hard disk size (0 Auto: from the card, 1 Bitstream: the bitstream's fixed size; disk.S
+ #        hd_size), bit 1 CD-ROM drive off (cd.S), bits 4-2 the boot order (boot.S boot_orders), bits 5-7 reserved (0)
+@@ -14,7 +15,7 @@
+ # The CMOS keeps the block (and the clock its time) through resets, not through a power-off or a bitstream load:
+ # a valid block means "still warm" and wins. Without one (no signature, bad checksum, unknown version) the newest
+ # record in the settings flash (nv.S) gives the settings and the date and time it was saved with; without a
+-# record the defaults (all 0) apply and the clock is what the bitstream set.
++# record the defaults (a valid block with the signature 'D' has them, else all 0) apply and the clock is what the bitstream set.
+ # A warm POST (a restart, Ctrl+Alt+Del, the reset button: the clock kept running, and DOS / Windows may have set it)
+ # saves the clock in the settings flash when its minute differs from the newest record's (clock_save), so the next
+ # power-up or bitstream load comes back with the time the system last ran with, not the last Setup F10's.
+@@ -50,14 +51,25 @@ init_settings:
+         call    clock_save              # warm: keep the running clock
+         call    nv_cd_adopt             # ... and the disc the CD-ROM menu chose after the boot
+         jmp     9f
+-8:      push    ds                      # defaults
++8:      xor     bx, bx                  # defaults: 42h and 43h of the bitstream's block, or 0
++        cmp     word ptr ds:[E_SETTINGS], 0x0144
++        jne     81f
++        mov     ah, ds:[E_SETTINGS + 14]
++        mov     al, ds:[E_SETTINGS + 15]
++        cmp     ax, dx
++        jne     81f
++        mov     bx, ds:[E_SETTINGS + 2]
++81:     push    ds
+         pop     es
+         mov     di, E_SETTINGS
+         xor     ax, ax
+         mov     cx, 8
+         cld
+         rep stosw
++        mov     ds:[E_SETTINGS + 3], bh
++        push    bx
+         call    nv_load                 # (CF: none)
++        pop     bx
+         jc      7f
+         mov     al, ds:[NV_REC + 12]
+         mov     ds:[E_SETTINGS + 3], al
+@@ -86,7 +98,7 @@ init_settings:
+         lea     si, msg_nv_loaded
+         call    puts_con
+         jmp     9f
+-7:      xor     al, al                  # no record: the defaults into CMOS too, so a restart is seen as warm
++7:      mov     al, bl                  # no record: the defaults into CMOS too, so a restart is seen as warm
+         call    settings_store
+ 9:      test    byte ptr ds:[E_SETTINGS + 2], 0x01
+         jz      1f
+diff --git a/tools/mkbootcfg.py b/tools/mkbootcfg.py
+index 2c55959..699d6b4 100644
+--- a/tools/mkbootcfg.py
++++ b/tools/mkbootcfg.py
+@@ -41,7 +41,7 @@ def cd_crc(name):
+ 
+ 
+ def cmos_image(date, fdd_type=0, hd=None, boot_floppy=False, quick=False, hd_bits=False, cd_off=False, cd_disc=None,
+-               cd_first=False, fd_disk=None, order=0, mem_mb=128, fpu=True):
++               cd_first=False, fd_disk=None, order=0, mem_mb=128, fpu=True, defaults=False):
+     """128 bytes. hd = (cylinders, heads, spt) or None; cd_disc = (name, sectors) or None."""
+     c = [0] * 128
+     c[0x00] = 0x00                      # seconds
+@@ -83,7 +83,7 @@ def cmos_image(date, fdd_type=0, hd=None, boot_floppy=False, quick=False, hd_bit
+         large = not none and cyl * heads <= 131072
+         c[0x39] = 0 if none else (1 if large else 2)  # ATA translation
+     if quick or hd_bits or cd_off or cd_disc or cd_first or fd_disk or order:   # BIOS settings block (bios/sys/settings.S): quick boot
+-        c[0x40], c[0x41] = 0x56, 0x01   # (0.5 s logo), hard disk size: Bitstream, the CD-ROM drive off, its disc,
++        c[0x40], c[0x41] = 0x44 if defaults else 0x56, 0x01   # (0.5 s logo), hard disk size: Bitstream, the CD-ROM drive off, its disc,
+         c[0x42] = 0x02 if quick else 0x00                       # the boot order
+         c[0x43] = (0x01 if hd_bits else 0x00) | (0x02 if cd_off else 0x00) | (0x04 if cd_first else 0x00) | order << 2
+         if fd_disk:
+@@ -135,6 +135,7 @@ def main(argv=None):
+     ap.add_argument("--date", type=datetime.date.fromisoformat, default=datetime.date.today())
+     ap.add_argument("--hd", help="hard disk geometry CYL,HEADS,SPT (heads <= 16, spt <= 255)")
+     ap.add_argument("--hd-base", type=int, default=0, help="first SD sector of the disk image")
++    ap.add_argument("--defaults", action="store_true", help="the settings block is what applies until Setup saves something: the settings flash comes first")
+     ap.add_argument("--quick-boot", action="store_true", help="BIOS quick boot set in CMOS (simulations: skips the 5 s logo)")
+     ap.add_argument("--hd-size-bitstream", action="store_true",
+                     help="BIOS Setup 'Hard disk size: Bitstream' set in CMOS (simulations)")
+@@ -160,7 +161,7 @@ def main(argv=None):
+             ap.error("--hd out of range")
+ 
+     entries = []
+-    for i, v in enumerate(cmos_image(a.date, mem_mb=a.mem_mb, fpu=not a.no_fpu, hd=hd, quick=a.quick_boot, hd_bits=a.hd_size_bitstream,
++    for i, v in enumerate(cmos_image(a.date, mem_mb=a.mem_mb, fpu=not a.no_fpu, hd=hd, quick=a.quick_boot, defaults=a.defaults, hd_bits=a.hd_size_bitstream,
+                                          cd_off=a.cd_off, cd_disc=cd_disc, cd_first=a.boot_cd_first,
+                                          fd_disk=a.fd_disk, order=a.boot_order)):
+         entries.append((DEV_RTC, i, v))

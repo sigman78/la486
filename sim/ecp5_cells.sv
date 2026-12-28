@@ -87,3 +87,7 @@ module ODDRX1F (input logic SCLK, RST, D0, D1, output logic Q);
     // one assignment an edge: a glitch on the clock lane would start a pixel in the monitor
     always @(SCLK) if (SCLK) begin Q <= D0; d1 <= D1; end else Q <= d1;
 endmodule
+
+// The configuration clock's pin, after the configuration: the flash's clock.
+module USRMCLK (input logic USRMCLKI, input logic USRMCLKTS);
+endmodule

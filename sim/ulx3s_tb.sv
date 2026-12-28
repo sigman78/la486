@@ -9,6 +9,10 @@
 //   +want=TEXT    the serial port has to say that
 //   +reset_at=N   FIRE1 is pressed at N ms, for half a millisecond
 //   +port         sim/tests/hostport.S runs: send it three blocks at 3 Mbit/s when it says "go"
+//   +chip=HEX     a clock chip with these registers (sim/clock_chip.sv)
+//   +nv_in=FILE, +nv_out=FILE   the flash's last 512 KB before and after, for $readmemh
+//   +shot=FILE    a program answers dos/shotcore.inc: call it (F7h), ask what FILE says, keep what it answers in answers.bin. The serial
+//                 port takes no time then, or a picture would take a quarter of a second
 //   +hz70         switch 1 is on: 70 Hz modes as a VGA sends them
 //   +every=N      a picture every N ms; one more at the end, and one when the format changes
 `timescale 1ns/1ps
@@ -34,7 +38,13 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
     wire  [3:0]  sd_d;
     logic [3:0]  audio_l, audio_r;
 
+    logic        flash_csn, flash_mosi, flash_miso, flash_wpn, flash_holdn;
+    tri1         gpdi_sda, gpdi_scl;
+
     ulx3s_pc #(.SOFT_RST_BITS(SOFT_RST_BITS)) board (.*);
+    clock_chip clock_chip (.scl(gpdi_scl), .sda(gpdi_sda));
+    // a chip in quad mode: bit 6 of its status is always set
+    spi_flash_model #(.STATUS(8'h40)) flash (.cs_n(flash_csn), .sck(board.flash_clock.USRMCLKI), .mosi(flash_mosi), .miso(flash_miso));
 
     // ---- the SDRAM ------------------------------------------------------------------------------
     // The chip answers 5.4 ns after its clock and holds that for 2.7 ns after the next edge. The way out of the FPGA and back
@@ -117,6 +127,24 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
             for (int i = 0; i < 8; i++) begin ftdi_txd = key[i]; #(BIT); end
             ftdi_txd = 1'b1; #(BIT * 2);
         end
+    end
+
+    // ---- questions for a screenshot
+    string shot_name;
+    int    shot_file, answers, asked;
+    logic  shot_on = 1'b0;
+    initial if ($value$plusargs("shot=%s", shot_name)) begin
+        shot_file = $fopen(shot_name, "rb"); answers = $fopen("answers.bin", "wb");
+        if (shot_file == 0) $fatal(1, "no %s", shot_name);
+        wait (found); #40.0e6 port_send(8'hF7);                       // two pictures later
+        wait (board.pc.host.fast); #0.2e6 bit_now = 1.0e9 / 3.0e6; shot_on = 1'b1;
+        force board.pc.uart_ready = 1'b1;
+        for (asked = $fgetc(shot_file); asked >= 0; asked = $fgetc(shot_file)) port_send(8'(asked));
+        wait (!board.pc.host.take); $fclose(answers); $display("[tb] %0.3f ms: the questions are answered", $realtime / 1.0e6);
+        #0.1e6 $finish;
+    end
+    always @(posedge board.clk) begin
+        if (shot_on && board.pc.io_write && board.pc.sel_console && !board.pc.io_waitrequest) $fwrite(answers, "%c", board.pc.io_byte);
     end
 
     // ---- the fast port

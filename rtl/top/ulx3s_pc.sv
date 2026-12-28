@@ -4,8 +4,9 @@
 //   Keyboard   a USB keyboard on US2, through an OTG adapter; and the serial port of the USB cable (US1), 115200 baud:
 //              every byte is a scan code (set 2)
 //   Disk       the SD card, 4 bits wide. The ESP32 sits on the same pins, so it is held in reset
-//   BIOS       in block RAM. The board's flash has no pins here, so the BIOS's habit of saving its settings there
-//              cannot reach it
+//   BIOS       in block RAM. Its settings are kept in the board's flash, in the blocks F90000h and FD0000h; it can reach
+//              nothing else there (flash_nv.v)
+//   Clock      the board's clock chip with its battery (MCP7940N), on the HDMI connector's I2C wires
 //   Sound      Sound Blaster, OPL3 and speaker, mixed: over HDMI and on the headphone jack
 //
 // Switch 1 off: every mode at 60 Hz, for monitors that refuse a VGA's 70. On: as a VGA sends it, 70 Hz for text and most games.
@@ -47,12 +48,26 @@ module ulx3s_pc #(
     output logic [3:0]  audio_l,                       // the headphone jack: 4-bit resistor ladders
     output logic [3:0]  audio_r,
     output logic        wifi_en,
-    output logic        wifi_gpio0
+    output logic        wifi_gpio0,
+    output logic        flash_csn,                     // (its clock has no pin of its own: USRMCLK)
+    output logic        flash_mosi,
+    input  logic        flash_miso,
+    output logic        flash_wpn,
+    output logic        flash_holdn,
+    inout  wire         gpdi_sda,
+    inout  wire         gpdi_scl
 );
     assign wifi_en        = 1'b0;                      // the ESP32 in reset: its pins let the SD card's go
     assign wifi_gpio0     = 1'b1;                      // or the ESP32 takes the board over
     assign usb_fpga_pu_dp = 1'b0;
     assign usb_fpga_pu_dn = 1'b0;
+    assign flash_wpn      = 1'b1;
+    assign flash_holdn    = 1'b1;
+
+    logic flash_clk, scl_low, sda_low;
+    USRMCLK flash_clock (.USRMCLKI(flash_clk), .USRMCLKTS(1'b0));
+    assign gpdi_scl = scl_low ? 1'b0 : 1'bz;
+    assign gpdi_sda = sda_low ? 1'b0 : 1'bz;
 
     // ---- clocks --------------------------------------------------------------------------------
     logic clk, clk_mem, clk_sdram, clk_pix, clk_shift, clk_pix_25, clk_shift_25;
@@ -126,8 +141,8 @@ module ulx3s_pc #(
         .uart_tx(ftdi_rxd), .uart_rx(ftdi_txd),
         .done, .exit_code, .cpu_activity(activity), .sys_reset_req, .rst_cause(32'd0), .wc_disable(1'b0),
         .io_trace(fire2[1]), .snap_trigger(up[1]),
-        // all ones: no flash
-        .spi_cs_n(), .spi_sck(), .spi_mosi(), .spi_miso(1'b1),
+        .spi_cs_n(flash_csn), .spi_sck(flash_clk), .spi_mosi(flash_mosi), .spi_miso(flash_miso),
+        .i2c_scl_low(scl_low), .i2c_sda_low(sda_low), .i2c_scl(gpdi_scl), .i2c_sda(gpdi_sda),
         .vga_hs(hsync), .vga_vs(vsync), .vga_blank_n(de), .vga_r(red), .vga_g(green), .vga_b(blue),
         .vga_clock_select(clock_select), .vga_60hz(!sw[0]),
         .clk_svga(clk_pix), .rst_svga_n(!rst_pix), .svga_clock_select(),          // (the lean PC has no SVGA modes)

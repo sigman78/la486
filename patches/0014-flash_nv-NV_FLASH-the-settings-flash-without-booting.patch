@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SiGMan <476989+sigman78@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 21:19:30 -0800
+Subject: [PATCH] flash_nv: NV_FLASH, the settings flash without booting from
+ it, on any chip
+
+ERR_BITS = 0 for chips whose status bits 5 and 6 are no error bits: QE is set for good on a chip in quad mode, and every program and erase would seem to fail. The flash model can have such bits (STATUS).
+---
+ hw/rtl/port/flash_nv.v       | 7 +++++--
+ hw/rtl/top/pc_soc.v          | 4 ++++
+ sim/common/spi_flash_model.v | 9 +++++----
+ 3 files changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/hw/rtl/port/flash_nv.v b/hw/rtl/port/flash_nv.v
+index 8d35a7c..0c3b9c2 100644
+--- a/hw/rtl/port/flash_nv.v
++++ b/hw/rtl/port/flash_nv.v
+@@ -21,6 +21,8 @@
+ // Opening a read also needs the key. Never waits: software polls busy. After PP / SE the status register is polled
+ // here (busy meanwhile); a failure (P_ERR / E_ERR, where the S25FL-S stays "busy") is cleared with CLSR + WRDI and
+ // shows as the error bit until the next program / erase.
++// Other chips than the S25FL-S (ERR_BITS = 0) have no error bits: bits 5 and 6 of their status are BP3 / SEC and QE - set for good on
++// a chip in quad mode, which would look like a failure. The BIOS reads back what it wrote.
+ // After a reset (POLL = 1) the flash may still be erasing (reset pressed while saving): idle_ok stays 0 - the boot
+ // loader waits - until it answers "not busy". A status of FFh (no flash) counts as idle.
+ // The CD-ROM disc record (docs/SYS_BIOS.md "Settings flash"): the disc menu (cd_menu.v) can change the disc at any
+@@ -32,7 +34,8 @@
+ // takes no more (the BIOS's next save moves to the other block). The data is not read back: a record cut short fails
+ // its CRC and the one before it counts.
+ module flash_nv #(
+-    parameter POLL = 1
++    parameter POLL = 1,
++    parameter ERR_BITS = 1
+ )(
+     input               clk,
+     input               rst_n,
+@@ -201,7 +204,7 @@ always @(posedge clk) begin
+         end else if (st == STAT && stat_in) begin
+             stat_in <= 1'b0;
+             if (!sh[0] || sh == 8'hFF) begin st <= IDLE; busy <= 1'b0; idle_ok <= 1'b1; end
+-            else if (sh[5] || sh[6])   begin st <= GAPC; err <= 1'b1; end
++            else if (ERR_BITS != 0 && (sh[5] || sh[6])) begin st <= GAPC; err <= 1'b1; end
+             else                       st <= GAPS;
+         end else if (st == IDLE) begin
+             spi_cs_n <= 1'b1;
+diff --git a/hw/rtl/top/pc_soc.v b/hw/rtl/top/pc_soc.v
+index 6975442..fbf4f8b 100644
+--- a/hw/rtl/top/pc_soc.v
++++ b/hw/rtl/top/pc_soc.v
+@@ -1291,7 +1291,11 @@ wire [15:0] mn_nv_ncrc;
+ 
+ // ---------------------------------------------------------------- settings flash (888Eh, word accesses)
+ // Its read data is the default of the read multiplexer above (FFFFh unless 888Eh was read): sel_local's timing.
++`ifdef NV_FLASH                                 // the BIOS is elsewhere, but the settings flash is there: a chip without error bits
++flash_nv #(.POLL(1), .ERR_BITS(0)) nvflash (
++`else
+ flash_nv #(.POLL(BOOT_FLASH)) nvflash (
++`endif
+     .clk(clk), .rst_n(rst_n),
+     .io_address(io_address), .io_byteenable(io_byteenable), .io_read(io_read), .io_write(io_write),
+     .io_writedata(io_writedata), .rdata(nv_rdata),
+diff --git a/sim/common/spi_flash_model.v b/sim/common/spi_flash_model.v
+index 969fd9f..b70d870 100644
+--- a/sim/common/spi_flash_model.v
++++ b/sim/common/spi_flash_model.v
+@@ -18,7 +18,8 @@ module spi_flash_model #(
+     parameter [23:0] BASE = 24'hC0_0000,
+     parameter integer SECT_KB = 64,
+     parameter integer T_PP = 20000,
+-    parameter integer T_SE = 400000
++    parameter integer T_SE = 400000,
++    parameter [7:0] STATUS = 8'h00              // status bits that are always set: 40h is QE on chips without error bits
+ )(
+     input       cs_n,
+     input       sck,
+@@ -52,6 +53,8 @@ final begin
+         $display("[flash] %0d programs, %0d erases, %0d errors", n_pp, n_se, n_err);
+ end
+ `endif
++reg [7:0]  op = 8'd0, in = 8'd0, out = 8'd0;
++reg [23:0] addr = 24'd0;
+ task err(input [8*40:1] what);
+     begin n_err = n_err + 1; $display("[flash] ERROR: %0s (opcode %02x, address %06x) at %0t", what, op, addr, $time); end
+ endtask
+@@ -70,8 +73,6 @@ reg        wel = 1'b0, p_err = 1'b0, e_err = 1'b0;
+ realtime   t_done = 0;
+ integer    nb = 0;                              // bits received in this transaction
+ integer    np = 0;                              // program data bytes
+-reg [7:0]  op = 8'd0, in = 8'd0, out = 8'd0;
+-reg [23:0] addr = 24'd0;
+ reg        bad = 1'b0;                          // ignore this transaction
+ reg        psck = 1'b0, pcs = 1'b1;
+ reg        busy;
+@@ -99,7 +100,7 @@ always @(sck or cs_n) begin
+     end
+     if (!cs_n && !pcs && !sck && psck) begin    // falling: a bit out
+         if (op == 8'h05 && nb >= 8) begin
+-            if (nb[2:0] == 3'd0) out = { 1'b0, p_err, e_err, 3'b000, wel, busy };
++            if (nb[2:0] == 3'd0) out = STATUS | { 1'b0, p_err, e_err, 3'b000, wel, busy };
+             miso = out[7 - nb[2:0]];
+         end
+         if (op == 8'h03 && nb >= 32) begin
