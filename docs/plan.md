@@ -22,7 +22,9 @@ Numbers are measured with yosys 0.72 and nextpnr 0.11 at speed grade 6 unless th
 1. **Keyboard drop-outs.** A USB keyboard on US2 sometimes disappears from the bus and is found again after replugging. The cause is
    not known. The host reports "nothing attached" and hardly any transmission errors, so the suspects are the contact, the 5 V on US2 and
    the keyboard's own firmware. The wires' levels and a count of the losses can be read at ports 204h-207h, and `dos/usblog.S` logs them.
-2. **Mouse, and a keyboard without US2:** Bluetooth LE through the ESP32, see [below](#the-esp32-stays-in-reset-for-now). Otherwise a USB hub on US2 or a
+2. **The keyboard as a mouse:** `KEYMOUSE.COM` (`dos/keymouse.S`) feeds a mouse driver from the arrow keys. It needs no change to the FPGA. Passes in
+   simulation, also with FreeDOS and CTMOUSE; BlockDrop plays with it on the board, speed keys included (27 December 2026).
+3. **A real mouse, and a keyboard without US2** (paused): Bluetooth LE through the ESP32, see [below](#the-esp32-stays-in-reset-for-now). Otherwise a USB hub on US2 or a
    second USB port on GPIO pins.
 
 ## Decisions

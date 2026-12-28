@@ -22,7 +22,8 @@ A 486-class DOS PC for the [ULX3S](https://github.com/emard/ulx3s) board (Lattic
 
 It boots FreeDOS from the card and runs real-mode games and Turbo Pascal.
 
-**Known limits:** a USB keyboard sometimes drops out until it is replugged. There is no mouse yet. Programs that need SVGA modes or an
+**Known limits:** a USB keyboard sometimes drops out until it is replugged. A real mouse does not work yet, but the keyboard can
+play one (below). Programs that need SVGA modes or an
 x87, such as Quake, do not run. Open Cubic Player hangs in its x87 mixer: remove `devwMixF` from `wavetabledevices` in `CP.INI`.
 
 ## Quick start
@@ -65,6 +66,22 @@ tools/send.py mygame/ 'C:\GAMES'
 ```
 
 `tools/console.py` turns the terminal into the PC's keyboard.
+
+## The keyboard as a mouse
+
+Type `mouse` before starting a program that needs one. It loads `KEYMOUSE` and FreeDOS's mouse driver, CTMOUSE; `ctmouse.zip` has to be among
+the packages given to `make_card.py`. Scroll Lock then switches between keyboard and mouse. For keyboards without that key,
+`mouse F12` or `mouse F11` adds another one. `mouse 6` starts with speed 6 of 7; without a number it is 4.
+
+| Keys | While the mouse is on |
+|---|---|
+| Arrows, keypad | move, faster the longer they are held; slowly with Shift |
+| Space, Z, keypad 5 | left button |
+| X, keypad + | right button |
+| C, keypad - | middle button |
+| [ and ] | slower and faster |
+
+All other keys keep working. Protected-mode games such as Doom take the keyboard for themselves, and there it has no effect.
 
 ## Documentation
 

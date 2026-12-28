@@ -11,7 +11,7 @@ if [ -f "$T" ]; then WANT='SDRAM model: 0 errors'
   cp "$T" "$R/disk.img"; HD=$1; shift
 else WANT='RESULT: PASS'
   S=$ROOT/sim/tests/$T.S; [ -f "$S" ] || S=$W/bios/sys/test/$T.S
-  as --32 -I "$ROOT/sim/tests" -o "$R/t.o" "$S"; ld -m elf_i386 -Ttext=0x7C00 --oformat binary -o "$R/t.bin" "$R/t.o"
+  as --32 ${PART:+--defsym PART=$PART} -I "$ROOT/sim/tests" -o "$R/t.o" "$S"; ld -m elf_i386 -Ttext=0x7C00 --oformat binary -o "$R/t.bin" "$R/t.o"
   python3 $W/bios/sys/test/mkdisk.py "$R/t.bin" "$R/disk.img"; HD=4,16,63
 fi
 cp $O/rom.hex "$R/build/"

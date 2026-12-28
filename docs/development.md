@@ -42,6 +42,8 @@ sim/run.sh nofpu                # the CPU without x87
 sim/run.sh memmap               # the memory map
 sim/run.sh disktest             # open486's BIOS disk test
 sim/freedos.sh FD13LITE.img     # FreeDOS to its prompt, with two typed commands
+sim/keymouse.sh                 # the keyboard as a mouse, without DOS
+sim/ctmouse.sh FD13LITE.img ctmouse.zip                # the same with FreeDOS and its mouse driver
 sim/run.sh DISK.img 65,16,63 +capture_at=200000000     # any disk image, with a screenshot after 200 M clocks
 ```
 

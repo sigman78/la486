@@ -88,6 +88,9 @@ def start_files(there):
                 run = ('call ' if program.endswith('.BAT') else '') + program + ' %1 %2 %3 %4 %5 %6 %7 %8 %9\n'
                 out[name.upper() + '.BAT'] = '@echo off\n' + (f'C:\ncd \\{folder}\n{run}cd \\\n' if folder else run)
                 names.append(name)
+        if title == 'Tools' and there(r'FREEDOS\BIN\CTMOUSE.EXE') and there(r'FREEDOS\BIN\KEYMOUSE.COM'):
+            out['MOUSE.BAT'] = '@echo off\nKEYMOUSE %1 %2\nCTMOUSE /3\n'  # F11 or F12, and a speed; /3: three buttons
+            names.append('mouse')
         if names:
             hello += f'echo {title + ":" if title else "":14}{"  ".join(names)}\n'
     out['HELLO.BAT'] = hello + 'echo.\n'
@@ -277,7 +280,8 @@ def main():
         tools.setdefault(name83('DOS4GW.EXE'), tools[name83('DOS32A.EXE')])
 
     ours = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'build', 'dos')
-    for n, where in (('RECV.COM', []), ('NOVESA.COM', ['FREEDOS', 'BIN']), ('USBLOG.COM', ['FREEDOS', 'BIN'])):
+    for n, where in (('RECV.COM', []), ('NOVESA.COM', ['FREEDOS', 'BIN']), ('USBLOG.COM', ['FREEDOS', 'BIN']),
+                     ('KEYMOUSE.COM', ['FREEDOS', 'BIN'])):
         if os.path.exists(os.path.join(ours, n)):
             put(tree, [*where, n], File(open(os.path.join(ours, n), 'rb').read()))
         else:
