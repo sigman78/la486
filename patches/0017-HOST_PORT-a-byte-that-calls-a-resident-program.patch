@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SiGMan <476989+sigman78@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 21:27:02 -0800
+Subject: [PATCH] HOST_PORT: a byte that calls a resident program
+
+F7h, no key's scan code, is not typed but remembered at port 20Bh, where the timer interrupt can look for it.
+---
+ hw/rtl/port/host_port.v | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/hw/rtl/port/host_port.v b/hw/rtl/port/host_port.v
+index b9f16c0..edec935 100644
+--- a/hw/rtl/port/host_port.v
++++ b/hw/rtl/port/host_port.v
+@@ -11,6 +11,9 @@
+ //   20Ah        two wires for a clock chip (I2C, bios/sys/hwclock.S). Write: bit 0 SCL, bit 1 SDA, 1 lets go, 0 pulls down.
+ //               Read: { 101000, SDA, SCL } as they are
+ //
++//   20Bh read   { 0101011, called }: the byte F7h came in while bytes are typed. It is no key and is not typed; a resident program
++//               looks for it in the timer interrupt (la486's SHOT.COM). Any write clears it
++//
+ // A reset of the PC brings back the slow rate and the typing, and lets go of the wires.
+ // A bit's length is counted in half clocks, so 3 Mbit/s is exact at 37.5 MHz (12.5 clocks).
+ module host_port #(
+@@ -78,7 +81,8 @@ always @(posedge clk) begin
+         else begin got <= rx_s[1]; rx_n <= 4'd0; end
+     end
+ end
+-assign key_valid = got && !take;
++wire   call      = got && !take && got_data == 8'hF7;
++assign key_valid = got && !take && !call;
+ assign key_data  = got_data;
+ 
+ (* ram_style = "block" *) reg [7:0] fifo [0:2047];
+@@ -119,11 +123,14 @@ always @(posedge clk) begin
+ end
+ 
+ // ---------------------------------------------------------------- the ports
++reg         called;
+ reg  [1:0]  wires, wires_s;                     // { SDA, SCL }
+ always @(posedge clk) begin
+     io_readdatavalid <= io_read && sel && rst_n;
+-    io_readdata      <= { 8'hFF, 6'b101000, wires, 4'hA, !tx_ready || tx_valid, overflow, fast, there, head };
++    io_readdata      <= { 7'b0101011, called, 6'b101000, wires, 4'hA, !tx_ready || tx_valid, overflow, fast, there, head };
+     { wires, wires_s } <= { wires_s, sda, scl };
++    if (!rst_n || (io_write && sel && io_byteenable[3])) called <= 1'b0;
++    else if (call) called <= 1'b1;
+     if (!rst_n) begin scl_low <= 1'b0; sda_low <= 1'b0; end
+     else if (io_write && sel && io_byteenable[2]) begin scl_low <= !io_writedata[16]; sda_low <= !io_writedata[17]; end
+     if (!rst_n) begin take <= 1'b0; fast <= 1'b0; end

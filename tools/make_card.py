@@ -49,6 +49,7 @@ PROMPT $p$g
 alias reboot=fdapm warmboot
 ver
 if exist C:\FREEDOS\BIN\NOVESA.COM NOVESA
+if exist C:\FREEDOS\BIN\SHOT.COM SHOT
 if exist C:\BAT\HELLO.BAT call C:\BAT\HELLO.BAT
 """
 CONFIG = r"""!COUNTRY=001,858:\FREEDOS\BIN\COUNTRY.SYS
@@ -281,7 +282,7 @@ def main():
 
     ours = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'build', 'dos')
     for n, where in (('RECV.COM', []), ('NOVESA.COM', ['FREEDOS', 'BIN']), ('USBLOG.COM', ['FREEDOS', 'BIN']),
-                     ('KEYMOUSE.COM', ['FREEDOS', 'BIN'])):
+                     ('KEYMOUSE.COM', ['FREEDOS', 'BIN']), ('SHOT.COM', ['FREEDOS', 'BIN'])):
         if os.path.exists(os.path.join(ours, n)):
             put(tree, [*where, n], File(open(os.path.join(ours, n), 'rb').read()))
         else:
