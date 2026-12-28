@@ -13,10 +13,11 @@ A 486-class DOS PC for the [ULX3S](https://github.com/emard/ulx3s) board (Lattic
 |---|---|
 | CPU | 486SX class, 37.5 MHz, no x87 |
 | Memory | 30 MB of RAM, 64 KB of L2 cache |
-| Video | VGA over HDMI, at 60 Hz or with the original timing; no SVGA modes |
+| Video | VGA over HDMI, at 60 Hz or with the original timing; SVGA at 640x480 with 256 or 65,536 colours |
 | Sound | Sound Blaster 16, OPL3 and PC speaker, over HDMI and on the headphone jack |
 | Disk | microSD card |
-| Input | USB keyboard, or typing over the serial cable |
+| Input | USB keyboard, which can play the mouse as well, or typing over the serial cable |
+| Comforts | starts by itself from the board's flash, keeps its settings, date and time; files and screenshots over the USB cable |
 
 It boots FreeDOS from the card and runs DOS games, protected-mode ones such as Doom included, demos such as Second Reality, and Turbo Pascal.
 
@@ -47,6 +48,8 @@ openFPGALoader -b ulx3s la486-ulx3s-85f.bit
 ```
 
 At the prompt, type `freedoom`, `kilo`, `bird` or `tetris`.
+
+To build the bitstream yourself, see [docs/development.md](docs/development.md#build); with the optional faster tools it takes about ten minutes on a PC with 16 cores.
 
 ## Benchmarks
 

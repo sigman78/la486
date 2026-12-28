@@ -55,8 +55,8 @@ The build adds gcc's profile of a real run (PGO) and the allocator jemalloc.
 | 0009 | the placer HeAP finds legal places faster |
 | 0010, 0011 | `--parallel-refine` and the timing analysis are faster, and the same seed gives the same result |
 
-`neg` and `fast` are for the ECP5 only, and were tried on la486 only. nextpnr's own checks look at every result, and la486 built this way runs on the
-board.
+`neg` and `fast` are for the ECP5 only. Besides la486 they were tried on one other design, of 17,000 cells: ready in 45 s in place of 150 s, with a clock 2 to 12 % lower. nextpnr's own checks look at every
+result, and la486 built this way runs on the board.
 
 The patches are not part of yosys or nextpnr; please do not report problems with these builds there. Their licenses are those of the projects
 they change (ISC).
@@ -64,4 +64,5 @@ they change (ISC).
 ## The race
 
 `synth/race.py` places and routes six seeds side by side. As soon as four of them have routed six rounds, the two with the fewest shared wires go on
-with all processors, and the first that reaches all clocks wins. So the fastest clock is not looked for: `SEEDS="7 8 9 10 11 12"` tries others.
+with all processors, and the first that reaches all clocks wins. So the fastest clock is not looked for: the router
+stops as soon as the goals are met. `GOAL=40` asks for a CPU clock of 40 MHz and so leaves some margin; `SEEDS="7 8 9 10 11 12"` tries others.

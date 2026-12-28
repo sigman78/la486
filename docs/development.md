@@ -14,7 +14,7 @@ How to simulate, build and test la486. The [README](../README.md) has the short 
 | `synth/` | the build script, the pin file, a check of the memories' contents |
 | `toolchain/` | optional: patches for a faster yosys and nextpnr, and how to build them |
 | `sim/` | the PC and the whole board in Verilator, models of SDRAM, monitor and USB devices, tests |
-| `dos/` | DOS programs: the receiver for `tools/send.py`, the keyboard port's logger, one that hides missing VESA modes |
+| `dos/` | DOS programs: the receiver for `tools/send.py`, the keyboard port's logger, one that hides missing VESA modes (up to v0.2) |
 | `tools/` | programs for the computer at the other end of the USB cable |
 | `scripts/` | fetch open486, apply the patches, prepare its sources for yosys |
 | `experiments/ecp5_fit/` | the measurements behind the [plan](plan.md) |
@@ -43,7 +43,7 @@ sim/run.sh nofpu                # the CPU without x87
 sim/run.sh memmap               # the memory map
 sim/run.sh disktest             # open486's BIOS disk test
 sim/freedos.sh FD13LITE.img     # FreeDOS to its prompt, with two typed commands
-sim/keymouse.sh                 # the keyboard as a mouse, without DOS
+sim/keymouse.sh                 # the keyboard as a mouse, without DOS; BOARD=1: with a USB keyboard on the simulated board
 sim/ctmouse.sh FD13LITE.img ctmouse.zip                # the same with FreeDOS and its mouse driver
 sim/run.sh DISK.img 65,16,63 +capture_at=200000000     # any disk image, with a screenshot after 200 M clocks
 ```
@@ -64,7 +64,8 @@ sim/ulx3s.sh tone +ms=135 +see_from=78 +hdmi +tone       # a 1 kHz tone over HDM
 ```
 
 `sim/hwclock.sh` tests the clock chip and the settings in the flash. `sim/vgamodes.sh` shows the modes that programs make themselves by the VGA's
-registers: 320x240 (mode X), 320x400, 360x480, 256x256 and others, a split screen, and colours changed on every line.
+registers: 320x240 (mode X), 320x400, 360x480, 256x256 and others, a split screen, and colours changed on every line. `sim/svga.sh` checks every pixel of
+the VESA modes 101h and 111h, through the window and the linear frame buffer, while the CPU keeps the memory busy.
 
 `sim/tests/hostport.S`, `sim/tests/speaker.S` and `sim/tests/opl.S` test the fast serial port, the PC speaker and the OPL3 this way; their
 first lines say how.
@@ -83,8 +84,8 @@ yosys takes 4 minutes, nextpnr from 20 minutes to more than an hour with 2 GB of
 `LIMIT=10800` gives them more seconds, and `synth`, `place` or `pack` as argument runs one stage.
 
 `FAST=1 synth/build.sh` is an optional way that takes about 10 minutes on a PC with 16 cores -> `build/ulx3s_fast/ulx3s_pc.bit`. It uses a patched
-yosys and nextpnr, ready to download or to build: [toolchain/](../toolchain/README.md). The CPU's clock comes out a little lower, 38 to 42 MHz where
-37.5 are needed.
+yosys and nextpnr, ready to download or to build: [toolchain/](../toolchain/README.md). It stops as soon as the CPU's 37.5 MHz
+are reached; `GOAL=40` asks for more, as for the release: 41.1 MHz, in 9 minutes.
 
 ## Make an SD card
 
@@ -136,11 +137,11 @@ Every run of `tools/send.py` also sets the PC's date and time from this computer
 ## Screenshots over the serial cable
 
 `tools/shot.py picture.png` takes one while a DOS program runs. `SHOT.COM` has to be in the PC's memory; the card's startup file loads it, and it
-needs 1 KB. It stops the program, answers questions for the VGA's registers and memory (`dos/shotcore.inc`), and the picture is drawn on this
+needs 1 KB. It stops the program, answers questions for the VGA's or SVGA's registers and memory (`dos/shotcore.inc`), and the picture is drawn on this
 computer. It does not work in Setup, before DOS has started, or in a program that keeps the timer interrupt from DOS. For Doom there is
 another way: started with `-devparm` it writes a screenshot to its folder when F1 is pressed.
 
-`sim/shot.sh` compares such pictures with what the model monitor gets, pixel by pixel, in eleven modes.
+`sim/shot.sh` compares such pictures with what the model monitor gets, pixel by pixel, in 14 modes.
 
 ## Repeat the measurements
 

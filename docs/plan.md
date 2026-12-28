@@ -14,7 +14,7 @@ Numbers are measured with yosys 0.72 and nextpnr 0.11 at speed grade 6 unless th
 | 4. Sound over HDMI and on the jack | a protected-mode game plays with music | done, 27 December 2026: Doom |
 | 5. Mouse | it moves in a DOS program | open |
 | 6. Speed | 50 MHz | open, the PC runs at 37.5 MHz |
-| 7. SVGA at 640x480 | a program that asks for VESA mode 101h shows its picture | later |
+| 7. SVGA at 640x480 | a program that asks for VESA mode 101h shows its picture | done, 28 December 2026: Wing |
 | 8. Extras: floppy images, network | | open |
 
 ### Next
@@ -25,7 +25,8 @@ Numbers are measured with yosys 0.72 and nextpnr 0.11 at speed grade 6 unless th
    One keyboard with a battery, for Bluetooth and USB, drops out far more often than QMK ones do, up to 13 times in 6 minutes (replugging included), and then
    leaves both wires low: it takes its own pull-up away. US2 gets its 5 V through a diode (D8), about 0.35 V less than US1, which may be too little for it.
 2. **The keyboard as a mouse:** `KEYMOUSE.COM` (`dos/keymouse.S`) feeds a mouse driver from the arrow keys. It needs no change to the FPGA. Passes in
-   simulation, also with FreeDOS and CTMOUSE; BlockDrop plays with it on the board, speed keys included (27 December 2026).
+   simulation, also with FreeDOS and CTMOUSE; BlockDrop plays with it on the board, speed keys included (27 December 2026). For protected-mode programs with a
+   keyboard interrupt of their own it reads each key a second time from port 60h. That works with Wing on the board (28 December 2026).
 3. **Comforts** (on the board since 28 December 2026): the PC starts from the flash by itself, the clock chip on the board keeps the time (`patches/0015`,
    `sim/hwclock.sh`), Setup's changes stay in the flash (`patches/0014`, `0016`), and `tools/shot.py` takes screenshots over the cable (`patches/0017`,
    `sim/shot.sh`). Still to check is the clock with the board unplugged: the battery in the test board seems to be empty.
@@ -59,14 +60,15 @@ open486's PC remains the fallback if logic runs out.
 | Whole PC with x87 | 100,998 (121 %) | 177 | does not fit |
 | Whole PC without x87 | 83,014 (99 %) | 131 | does not route |
 | Also without 2D accelerator, SVGA modes, CD menu, network and second USB port | 74,063 (89 %) | 118 | 40.7 to 44.9 MHz |
-| The current design with all board parts, sound and the fast serial port | 76,565 (91 %) | 164 | 44.8 MHz, runs on the board at 37.5 MHz |
+| v0.2: with all board parts, sound and the fast serial port | 76,565 (91 %) | 164 | 44.8 MHz, runs on the board at 37.5 MHz |
+| The current design: SVGA at 640x480 as well | 78,830 (94 %) | 169 | 41.1 MHz with `FAST=1 GOAL=40`, runs on the board at 37.5 MHz |
 
 The x87 costs 18k cells. Programs that need it, such as Quake, do not run. `patches/0001` makes the PC an honest 486SX: x87 instructions do
 nothing, probes find no x87, and with `CR0.EM` set they fault for an emulator.
 
-The SVGA modes are left for later (step 7); VGA is enough for most of the games this is for. Their scanout costs about 1,900 cells, and
-640x480 needs only the 25 MHz pixel clock that is there already. The VGA BIOS still
-reports them, and `NOVESA.COM` (`dos/novesa.S`) hides them from programs that would otherwise draw where nobody can see it.
+SVGA is there at 640x480 only (`patches/0018`), with 256 or 65,536 colours, through the window at A0000h or the linear frame buffer. That needs only the 25 MHz
+pixel clock that is there already; 800x600 needs 40 MHz, and all four PLLs are in use. The BIOS offers just these modes. v0.2 had no SVGA picture, though its BIOS
+offered the modes; `NOVESA.COM` (`dos/novesa.S`) hides them there and does nothing on later versions, so one card serves both.
 
 ### One SDRAM for everything
 
@@ -117,7 +119,7 @@ The worst paths start at the output of a level 1 cache RAM, and more than half o
 
 | Risk | What to do |
 |---|---|
-| The chip is 91 % full: routing takes from 20 minutes to more than an hour, and some seeds never finish | add blocks only when others shrink; last resort is z486's smaller CPU |
+| The chip is 94 % full. At 91 % the usual tools needed from 20 minutes to more than an hour for routing, and some seeds never finished | `FAST=1` (`toolchain/`): about 10 minutes for six seeds; add blocks only when others shrink; last resort is z486's smaller CPU |
 | The clock stays below 40 MHz | still a playable 486; see [Speed](#speed) |
 | The CPU skips segment limit checks on data, as upstream documents | a few DOS extenders and Windows 95 may misbehave; upstream plans a fix |
 | Upstream moves fast | keep the changes few and separate in `patches/`, and merge often |

@@ -54,7 +54,8 @@ without a number it is 4.
 | C, keypad - | middle button |
 | [ and ] | slower and faster |
 
-All other keys keep working. Protected-mode games such as Doom take the keyboard for themselves, and there it has no effect.
+All other keys keep working. Protected-mode games such as Wing take the keyboard for themselves: press Scroll Lock when the game is running, and again to
+play on with the keys. Such a game gets every key as well, also while the mouse is on.
 
 ## Expanded memory (EMS)
 
