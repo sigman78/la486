@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""For sim/shot.sh: `ask FILE LENGTH STEP [FONT]` writes the questions; `check FOLDER QUESTIONS` draws the answers with tools/shot.py and compares with
+"""For sim/shot.sh: `ask FILE LENGTH STEP [FONT]` writes the questions, `ask FILE svga BYTES [LINES]` those for 640x480 with so many bytes a pixel; `check FOLDER QUESTIONS` draws the answers with tools/shot.py and compares with
 what the model of the monitor got."""
 import glob, os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
@@ -15,6 +15,14 @@ def parts(data):
         at += 6
 
 
+def svga_of(deep, lines, first=0):
+    s = shot.Svga(shot.struct.pack("<8H", 1, 640, lines, 8 * deep, 640, 0, first, 0))
+    return b"GRV" + b"".join(map(shot.frame_question, s.needed())) + b"X"
+
+
+if sys.argv[1] == "ask" and sys.argv[3] == "svga":
+    open(sys.argv[2], "wb").write(svga_of(int(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6])))
+    sys.exit()
 if sys.argv[1] == "ask":
     length, step = int(sys.argv[3], 0), int(sys.argv[4])
     pieces = [(p, 0, length, step) for p in range(4)] if len(sys.argv) < 6 else [(0, 0, length, step), (1, 0, length, step), (2, 0, 8192, 1)]
@@ -33,6 +41,19 @@ def take(length):
     return data
 
 
+if asked[2:3] == b"V":                                                  # the upper lines only: each byte costs time here
+    r, s, data, at = shot.Registers(take(shot.REGISTERS)), shot.Svga(take(shot.SVGA)), b"", 3
+    while asked[at:at + 1] == b"B":
+        data += take((asked[at + 4] | asked[at + 5] << 8) or 65536)
+        at += 6
+    lines = len(data) // s.stride
+    assert s and got[start:].startswith(b"BYE\n") and asked == svga_of(s.deep, lines, s.start // s.stride), (vars(s), lines)
+    mine = Image.frombytes("RGB", (s.width, lines), s.draw(r, data)[2])
+    seen = Image.open(max(glob.glob(f"{folder}/at_*.png"), key=lambda f: int(f.split("_")[-1][:-4]))).convert("RGB")
+    mine.save(f"{folder}/mine.png")
+    wrong = sum(p != q for p, q in zip(mine.getdata(), seen.crop((0, 0, s.width, lines)).getdata()))
+    print(f"{s.width}x{s.lines}, {s.bits} bits a pixel, {lines} lines compared, {wrong} pixels differ")
+    sys.exit(wrong > 0 or seen.size != (s.width, s.lines))
 r, planes, have = shot.Registers(take(shot.REGISTERS)), [bytearray(65536) for _ in range(4)], [set() for _ in range(4)]
 for plane, offset, length, step in parts(asked):
     planes[plane][offset:offset + length * step:step] = take(length)[:len(range(offset, 65536, step))]

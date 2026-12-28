@@ -2,7 +2,7 @@
 """A picture of the PC's screen, over the serial cable:  tools/shot.py [FILE.png]
 
 SHOT.COM has to be in the PC's memory (the card's startup file loads it). The program that runs there stands still for as long as it takes: a
-moment for text, a third of a second for most games. It works in DOS programs, not in Setup or before DOS has started; and in a game with
+moment for text, a third of a second for most games, a second or two for SVGA. It works in DOS programs, not in Setup or before DOS has started; and in a game with
 a DOS extender only if that one still lets DOS have the timer interrupt.
 
 The picture is drawn here, from the VGA's registers and memory. So it has the VGA's own size, without the black borders of the 60 Hz modes:
@@ -11,7 +11,7 @@ How the two talk: dos/shotcore.inc. The same port, speed and lease as tools/send
 import argparse, os, shutil, struct, subprocess, sys, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CALL, HELLO, REGISTERS = b"\xF7", b"SHOT1\n", 835
+CALL, HELLO, REGISTERS, SVGA = b"\xF7", b"SHOT1\n", 835, 16
 
 
 class Failed(Exception):
@@ -22,6 +22,7 @@ class Registers:
     def __init__(self, b):
         self.bios_mode, self.misc = b[0], b[1]
         self.seq, self.crtc, self.gc, self.at, self.mask = b[6:11], b[11:36], b[36:45], b[45:66], b[66]
+        self.palette = b[67:]
         self.dac = [tuple((v & 63) * 255 // 63 for v in b[67 + 3 * i:70 + 3 * i]) for i in range(256)]
         c = self.crtc
         self.columns = c[1] + 1
@@ -91,6 +92,39 @@ class Registers:
         return whole if self.graphics else whole + [(2, f, 0x2000, 1) for f in sorted(set(self.fonts()))]
 
 
+class Svga:
+    """What the display registers of the SVGA say; false if it is off."""
+    def __init__(self, b):
+        self.enable, self.width, self.lines, self.bits, line, column, first, _ = struct.unpack("<8H", b)
+        self.deep = 2 if self.bits > 8 else 1
+        self.stride, self.start = line * self.deep, (first * line + column) * self.deep
+
+    def __bool__(self):
+        return bool(self.enable & 1) and self.bits in (8, 16) and self.width > 0 and self.lines > 0
+
+    def needed(self, lines=None):
+        """[(bank, offset, bytes)] of the frame buffer, for so many lines."""
+        at, end = self.start, self.start + self.stride * ((lines or self.lines) - 1) + self.width * self.deep
+        while at < end:
+            n = min(end - at, 0x10000 - (at & 0xFFFF))
+            yield at >> 16, at & 0xFFFF, n
+            at += n
+
+    def draw(self, r, data):
+        """(width, height, RGB bytes) of data, which begins at the first pixel"""
+        p, out = r.palette, bytearray()
+        wide = (lambda v: v) if self.enable & 0x20 else (lambda v: (v & 63) << 2 | (v & 63) >> 4)
+        colour = [bytes(map(wide, p[3 * i:3 * i + 3])) for i in range(256)]
+        for y in range(0, len(data) - self.width * self.deep + 1, self.stride):
+            row = data[y:y + self.width * self.deep]
+            if self.deep == 1:
+                out += b"".join(colour[v] for v in row)
+            else:
+                for v, in struct.iter_unpack("<H", row):
+                    out += bytes((v >> 11 << 3 | v >> 13, (v >> 5 & 63) << 2 | v >> 9 & 3, (v & 31) << 3 | v >> 2 & 7))
+        return self.width, len(out) // 3 // self.width, bytes(out)
+
+
 def draw(r, planes):
     """(width, height, RGB bytes)"""
     control, enabled = r.at[0x10], r.at[0x12] & 15
@@ -153,6 +187,10 @@ def question(part):
     return b"M" + struct.pack("<BHH", plane | step << 4, offset, length & 0xFFFF)
 
 
+def frame_question(part):
+    return b"B" + struct.pack("<BHH", part[0], part[1], part[2] & 0xFFFF)
+
+
 class Cable:
     def __init__(self, port):
         sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -165,8 +203,8 @@ class Cable:
             self.line.hear(min(left, 0.2))
         return enough(self.line.heard)
 
-    def ask(self, what, length):
-        for _ in range(4):
+    def ask(self, what, length, tries=4):
+        for _ in range(tries):
             self.line.heard = b""
             self.line.put(what)
             self.listen(lambda h: len(h) >= length + 4, 0.5 + length / 100_000)
@@ -186,16 +224,23 @@ class Cable:
             self.line.put(b"G")                                        # it stops saying hello
             self.line.pause(0.05)
             r = Registers(self.ask(b"R", REGISTERS))
+            try:
+                svga = Svga(self.ask(b"V", SVGA, 1))
+            except Failed:                                             # a SHOT.COM from before v0.3 says nothing to that
+                svga = None
+            if svga:
+                data = b"".join(self.ask(frame_question(part), part[2]) for part in svga.needed())
+                return f"SVGA with {svga.bits} bits a pixel", svga.draw(r, data)
             planes = [bytearray(65536) for _ in range(4)]
             for part in r.needed():
                 plane, offset, length, step = part
                 planes[plane][offset:offset + length * step:step] = self.ask(question(part), length)
+            return f"mode {r.bios_mode:02X}h", draw(r, planes)
         finally:
             self.line.heard = b""
             self.line.put(b"X")
             self.listen(lambda h: b"BYE\n" in h, 0.5)
             self.line.speed(False)
-        return r, planes
 
 
 def main():
@@ -208,11 +253,10 @@ def main():
         if a.port.startswith("/dev/ttyUSB") and shutil.which("fpga-lease") and subprocess.run(["fpga-lease", "guard"]).returncode:
             raise Failed("the board is somebody else's now")
         start = time.monotonic()
-        r, planes = Cable(a.port).shot()
+        mode, (width, height, rgb) = Cable(a.port).shot()
         took = time.monotonic() - start
-        width, height, rgb = draw(r, planes)
         Image.frombytes("RGB", (width, height), rgb).save(a.file)
-        print(f"{a.file}: {width}x{height}, mode {r.bios_mode:02X}h, the PC stood still for {took:.1f} s")
+        print(f"{a.file}: {width}x{height}, {mode}, the PC stood still for {took:.1f} s")
     except (Failed, OSError) as e:
         sys.exit(f"shot.py: {e}")
 

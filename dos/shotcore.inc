@@ -4,8 +4,11 @@
 #   G              "SHOT1\n"
 #   R              the registers: BIOS mode, 3CCh, the indexes of 3C4h 3D4h 3CEh 3C0h, SEQ 0-4, CRTC 0-18h, GC 0-8, ATC 0-14h, 3C6h, 768 DAC
 #   M plane+16*step offset length    (1, 2, 2 bytes) so many bytes of a plane, every step-th: mode 13h uses only every fourth. Length 0: 64 KB
+#   V              the SVGA (asvga.v): its registers 4 1 2 3 6 8 9 5, that is ENABLE, width, height, bits a pixel, pixels a line in memory, the first
+#                  pixel's column and line, bank
+#   B bank offset length    (1, 2, 2 bytes) of the SVGA's frame buffer. Length 0: 64 KB
 #   X              "BYE\n", and the program goes on
-# After R and M come two sums of 16 bits: of the bytes, and of the first sum after every byte. Silence of about two seconds is an X.
+# After R, M, V and B come two sums of 16 bits: of the bytes, and of the first sum after every byte. Silence of about two seconds is an X.
     .set SHOT_IO, 0x208
     .set SHOT_OUT, 0x8888
 shot_serve:
@@ -47,6 +50,10 @@ shot_what:
     je shot_registers
     cmp al, 'M'
     je shot_memory
+    cmp al, 'V'
+    je shot_svga
+    cmp al, 'B'
+    je shot_frame
     ret
 
 shot_get:                                       # a byte in AL; carry: none within ECX looks
@@ -238,7 +245,7 @@ shot_all:                                       # registers 0 to CX - 1 of DX
     loop 1b
     ret
 
-shot_memory:
+shot_where:                                     # one byte -> AL, and two words -> SI, CX
     call shot_wait
     push ax
     call shot_wait
@@ -250,9 +257,11 @@ shot_memory:
     mov ah, al
     call shot_wait
     xchg al, ah
-    mov di, ax
+    mov cx, ax
     pop ax
-    mov cx, di
+    ret
+shot_memory:
+    call shot_where
     mov ah, al
     shr al, 4
     mov di, ax
@@ -294,6 +303,78 @@ shot_wait:                                      # the rest of a question: it com
     mov al, cl
     ret
 
+shot_svga:
+    mov dx, 0x1CE
+    in ax, dx
+    push ax                                     # the index stays what it was
+    mov si, offset shot_which
+    mov cx, 8
+1:  cs lodsb
+    call shot_sget
+    push ax
+    call shot_put
+    pop ax
+    mov al, ah
+    call shot_put
+    loop 1b
+    jmp 2f
+shot_frame:                                     # through the window at A000h. A program with the linear frame buffer has it off
+    call shot_where
+    mov di, ax
+    and di, 255
+    mov dx, 0x1CE
+    in ax, dx
+    push ax
+    mov al, 5
+    call shot_sget
+    push ax
+    mov al, 4
+    call shot_sget
+    push ax
+    and al, 0xBF
+    xchg di, ax
+    push ax
+    mov al, 4
+    call shot_sset
+    pop di
+    mov al, 5
+    call shot_sset
+    push 0xA000
+    pop es
+    mov dx, SHOT_OUT
+    xor ah, ah
+1:  es lodsb
+    out dx, al
+    add bx, ax
+    add bp, bx
+    loop 1b
+    pop di
+    mov al, 4
+    call shot_sset
+    pop di
+    mov al, 5
+    call shot_sset
+2:  pop ax
+    mov dx, 0x1CE
+    out dx, ax
+    jmp shot_sums
+shot_sget:                                      # register AL -> AX
+    mov dx, 0x1CE
+    xor ah, ah
+    out dx, ax
+    inc dx
+    in ax, dx
+    ret
+shot_sset:                                      # register AL := DI
+    mov dx, 0x1CE
+    xor ah, ah
+    out dx, ax
+    inc dx
+    mov ax, di
+    out dx, ax
+    ret
+
 shot_name: .asciz "SHOT1\n"
 shot_bye:  .asciz "BYE\n"
+shot_which: .byte 4, 1, 2, 3, 6, 8, 9, 5
 shot_kept: .space 9
