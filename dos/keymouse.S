@@ -6,6 +6,10 @@
 # The BIOS hands a mouse's packets to the function that the driver gave to INT 15h C207h; here that function is called with packets
 # made from the keys, 64 times a second, by the clock chip's interrupt (INT 70h). That one is on only while a key is held.
 # Many games have a keyboard interrupt of their own. The timer interrupt looks for that and puts this one in front again (`levels`).
+# Protected-mode programs with their own keyboard interrupt leave none for this one. But port 60h still holds the byte they took: the timer
+# interrupt finds a Scroll Lock there that never came by here (`missed`), and from then on the clock chip's interrupt reads each key a second
+# time (`peek`). The program gets all its keys as well. A read of port 60h holds the next key back for 1.2 ms, so 512 reads a second leave
+# room for one byte between two of them: none is missed, and none has to wait long.
     .intel_syntax noprefix
     .code16
     .arch i386
@@ -41,6 +45,11 @@ waspie:  .byte 0
 divide:  .byte 1
 buttons: .byte 0                                # as last told
 chosen:  .byte 3                                # the speed
+away:    .byte 0                                # a protected-mode program has the keyboard, and the mouse is on
+last:    .byte 0                                # the byte of port 60h that is done
+once:    .byte 0                                # what the timer interrupt found there the last time
+slow:    .byte 0                                # Shift is down, as `peek` sees it
+ours:    .byte 0                                # keys in a row that did come by here
 times:   .byte 5, 7, 11, 16, 23, 32, 48         # what it does to START, GAIN and MAX, in 1/16
 codes:   .byte 0x48, 0x4B, 0x4D, 0x50, 0x47, 0x49, 0x4F, 0x51, 0x39, 0x2C, 0x4C, 0x2D, 0x4E, 0x2E, 0x4A     # the arrows first: only they have E0
     .set KEYS, . - codes
@@ -88,7 +97,17 @@ look:                                           # CF: this byte was for the mous
     push 0x40
     pop es
     in al, 0x60                                 # who comes next can read it again
-    mov cl, [e0]
+    mov [last], al
+    cmp byte ptr [away], 0                      # a protected-mode program, just now in real mode: it gets this key like the others
+    je 1f
+    inc byte ptr [ours]
+    cmp byte ptr [ours], 16                     # so many of them: it has ended
+    jb 2f
+    call quit
+    jmp pass
+2:  call taken
+    jmp pass
+1:  mov cl, [e0]
     mov byte ptr [e0], 0
     mov ch, [mode]
     cmp al, 0xE0
@@ -121,27 +140,11 @@ look:                                           # CF: this byte was for the mous
     jnz other
     test al, al
     js done
-    add bh, bh
-    dec bh
-    add bh, [chosen]
-    cmp bh, SPEEDS
-    jae done
-    mov [chosen], bh
+    call pick
     jmp done
-1:  xor si, si
-    mov bx, 1
-2:  cmp ah, [codes + si]
-    je 3f
-    inc si
-    add bx, bx
-    cmp si, KEYS
-    jb 2b
-    jmp other
-3:  test cl, cl
-    jz 3f
-    cmp si, 4
-    jae other
-3:  test al, al
+1:  call find
+    jc other
+    test al, al
     js 4f
     test byte ptr es:[0x17], 0x0C
     jnz other
@@ -189,6 +192,127 @@ done:
     pop cx
     pop bx
     pop ax
+    ret
+
+pick:                                           # BH: 0 slower, 1 faster
+    add bh, bh
+    dec bh
+    add bh, [chosen]
+    cmp bh, SPEEDS
+    jae 1f
+    mov [chosen], bh
+1:  ret
+find:                                           # the key AH, CL: with E0. NC: it is one of ours, BX its place in `held`
+    xor si, si
+    mov bx, 1
+1:  cmp ah, [codes + si]
+    je 2f
+    inc si
+    add bx, bx
+    cmp si, KEYS
+    jb 1b
+    stc
+    ret
+2:  test cl, cl
+    jz 3f
+    cmp si, 4
+    cmc
+3:  ret
+
+# ---- a protected-mode program has the keyboard. DS = CS, ES = 40h; the BIOS knows nothing of these keys, so its Shift and Ctrl do not count
+missed:                                         # in the timer interrupt: a Scroll Lock that went by? Its release stays in port 60h
+    in al, 0x64
+    test al, 1
+    jnz 9f
+    in al, 0x60
+    cmp al, [last]
+    je 9f
+    mov ah, al
+    xchg ah, [once]                             # a real mouse's bytes go through this port too, but do not stay
+    cmp al, ah
+    jne 9f
+    mov [last], al
+    xor al, 0x80
+    cmp al, 0x46
+    je 1f
+    cmp al, [toggle]
+    jne 9f
+1:  xor al, al
+    xchg al, [tdown]                            # that one had been seen going down
+    test al, al
+    jnz 9f
+    mov [e0], al
+    mov [slow], al
+    mov [ours], al
+    mov byte ptr [mode], 1
+    mov byte ptr [away], 1
+    or byte ptr es:[0x17], 0x10
+    jmp start
+9:  ret
+peek:                                           # in the clock chip's interrupt
+    in al, 0x64
+    test al, 1                                  # the program has not taken it yet
+    jnz 9b
+    in al, 0x60
+    cmp al, [last]
+    je 9b
+    mov [last], al
+    mov byte ptr [ours], 0
+taken:                                          # AL: such a key
+    mov cl, [e0]
+    mov byte ptr [e0], 0
+    cmp al, 0xE0
+    jne 1f
+    inc byte ptr [e0]
+    ret
+1:  mov ah, al
+    and ah, 0x7F
+    test cl, cl
+    jnz 2f
+    cmp ah, 0x46
+    je 4f
+    cmp ah, [toggle]
+    je 4f
+    cmp ah, 0x2A
+    je 5f
+    cmp ah, 0x36
+    je 5f
+2:  call find
+    jc 3f
+    test al, al
+    js 7f
+    or [held], bx
+    or [fresh], bx
+    ret
+7:  not bx
+    and [held], bx
+    ret
+3:  mov bh, ah
+    sub bh, 0x1A
+    cmp bh, 1
+    ja 9f
+    test al, al
+    jns pick
+    ret
+4:  test al, al                                 # off when it is let go, so that this is not taken for the next one
+    js 6f
+    mov byte ptr [tdown], 1
+    ret
+6:  cmp byte ptr [tdown], 0
+    je 9f
+quit:
+    xor ax, ax
+    mov [tdown], al
+    mov [mode], al
+    mov [away], al
+    mov [slow], al
+    mov [held], ax
+    mov [fresh], ax
+    and byte ptr es:[0x17], 0xEF
+9:  ret
+5:  not al
+    and al, 0x80
+    mov [slow], al
     ret
 
 start:                                          # the clock chip's interrupt, 1024 times a second; ES = 40h
@@ -244,7 +368,13 @@ clock:
     push 0x40
     pop es
     dec byte ptr [divide]
-    jnz 8f
+    cmp byte ptr [away], 0
+    je 1f
+    test byte ptr [divide], 1
+    jz 1f
+    call peek
+1:  cmp byte ptr [divide], 0
+    jne 8f
     mov byte ptr [divide], 16
     xor dx, dx
     xchg dx, [fresh]
@@ -273,7 +403,9 @@ clock:
     movzx bx, byte ptr [times + bx]
     imul cx, bx
     shr cx, 4
-    test byte ptr es:[0x17], 3
+    mov bl, es:[0x17]
+    and bl, 3
+    or bl, [slow]
     jz 2f
     mov cx, SLOW
     mov word ptr [speed], START
@@ -327,6 +459,7 @@ clock:
 5:  mov ax, [held]
     or ax, [fresh]
     or al, [buttons]
+    or al, [away]
     test ax, ax
     jnz 8f
     mov [running], al                           # nothing held: off
@@ -379,7 +512,12 @@ timer:
 2:  add bx, offset levels
     mov es:[9 * 4], bx
     mov es:[9 * 4 + 2], cs
-9:  pop es
+9:  push 0x40
+    pop es
+    cmp byte ptr [away], 0
+    jne 1f
+    call missed
+1:  pop es
     pop ds
     pop bx
     pop eax

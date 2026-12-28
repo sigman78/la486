@@ -1,6 +1,7 @@
 # dos/keymouse.S (KEYMOUSE.COM) with the BIOS, the keyboard controller and the clock chip: keys go in through the controller's command
 # D2h, a mouse driver of a few lines counts what arrives, and two keyboard interrupts stand for a game's. DOS is four functions here.
-# Six parts that sim/keymouse.sh runs side by side (PART=1 to 6).
+# In part 7 the keyboard's interrupt is off and the test takes the keys itself, as a protected-mode program does.
+# Seven parts that sim/keymouse.sh runs side by side (PART=1 to 7); part 8 is the same as 7 with a USB keyboard, on the whole board.
         .include "common.inc"
         .set    SEG, 0x2000
         .macro  KEY codes:vararg
@@ -263,9 +264,146 @@ back:   xor     ax, ax
         cmp     word ptr [count], 0
         MUST    e, 0x95
         .endif
+        .if     PART == 7
+        STEP    10                              # ---- a program that takes all keys itself: Scroll Lock works there, too
+        in      al, 0x21
+        or      al, 2
+        out     0x21, al
+        mov     byte ptr [apart], 1
+        KEY     0x1E, 0x9E, 0xE0, 0x4D, 0xE0, 0xCD
+        mov     cx, 4
+        call    ticks
+        cmp     word ptr [count], 0
+        MUST    e, 0xA0
+        KEY     0x46, 0xC6
+        mov     cx, 4
+        call    ticks
+        test    byte ptr [0x417], 0x10
+        MUST    nz, 0xA1
+        call    clear
+        KEY     0xE0, 0x4D                      # to the right, and stop
+        mov     cx, 3
+        call    packets
+        KEY     0xE0, 0xCD
+        call    still
+        MUST    e, 0xA2
+        cmp     word ptr [sx], 3
+        MUST    ge, 0xA3
+        cmp     word ptr [sy], 0
+        MUST    e, 0xA4
+        call    clear
+        KEY     0x39, 0xB9                      # a short press of the left button
+        mov     cx, 2
+        call    packets
+        call    still
+        MUST    e, 0xA5
+        cmp     byte ptr [seen], 9
+        MUST    e, 0xA6
+        cmp     byte ptr [last], 8
+        MUST    e, 0xA7
+        call    clear
+        KEY     0x2A, 0x50                      # slowly down; another key at the same time
+        call    packets1
+        KEY     0x1E, 0x9E, 0xD0, 0xAA
+        cmp     word ptr [sy], -1
+        MUST    e, 0xA8
+        call    still
+        cmp     word ptr [taken], 20            # the program has got every key as well
+        MUST    e, 0xA9
+        KEY     0x46, 0xC6                      # off, and it stays off
+        test    byte ptr [0x417], 0x10
+        MUST    z, 0xAA
+        call    rest
+        MUST    e, 0xAB
+        call    clear
+        KEY     0x39, 0xB9
+        mov     cx, 4
+        call    ticks
+        cmp     word ptr [count], 0
+        MUST    e, 0xAC
+        KEY     0x46, 0xC6                      # on again; then the program ends, and typing at the prompt ends the mouse
+        mov     cx, 4
+        call    ticks
+        test    byte ptr [0x417], 0x10
+        MUST    nz, 0xAD
+        mov     byte ptr [apart], 0
+        in      al, 0x21
+        and     al, 0xFD
+        out     0x21, al
+        .rept   9
+        KEY     0x1E, 0x9E
+        .endr
+        test    byte ptr [0x417], 0x10
+        MUST    z, 0xAE
+        call    rest
+        MUST    e, 0xAF
+        mov     cx, 0x1E61
+        call    typed
+        MUST    e, 0xB0
+        .endif
+        .if     PART == 8
+        in      al, 0x21
+        or      al, 2
+        out     0x21, al
+        mov     byte ptr [apart], 1
+        KEY     0x46, 0xC6
+        mov     cx, 4
+        call    ticks
+        test    byte ptr [0x417], 0x10
+        MUST    nz, 0xC0
+        call    clear
+        mov     word ptr [taken], 0
+        SAY     "ready\n"
+        mov     ecx, 3000000
+1:      in      al, 0x64
+        test    al, 1
+        jz      2f
+        in      al, 0x60
+        inc     word ptr [taken]
+        cmp     word ptr [taken], 12            # Space, X, C, and Shift with an arrow: all twelve bytes arrive
+        je      3f
+2:      dec     ecx
+        jnz     1b
+3:      mov     bx, [taken]
+        cmp     bx, 12
+        MUST    e, 0xC1
+        call    still
+        MUST    e, 0xC2                         # no release was missed
+        cmp     byte ptr [last], 8
+        MUST    e, 0xC3
+        cmp     byte ptr [seen], 0x0F           # and no press
+        MUST    e, 0xC4
+        cmp     word ptr [sx], 0
+        MUST    g, 0xC5
+        .endif
         jmp     pass
 
-key:    push    cx                              # AL arrives from the keyboard, and its interrupt is over
+ticks:  int     8                               # CX timer interrupts, without the wait for them
+        loop    ticks
+        ret
+still:  mov     bx, [count]                     # ZF: no more packets for 20 ms, after 20 ms for the last ones
+        call    1f
+        mov     bx, [count]
+        call    1f
+        cmp     bx, [count]
+        ret
+1:      mov     cx, 20
+ms:     in      al, 0x61                        # its bit 4 changes every 15 us
+        and     al, 0x10
+        mov     ah, al
+        mov     dx, 66
+3:      in      al, 0x61
+        and     al, 0x10
+        cmp     al, ah
+        je      3b
+        mov     ah, al
+        dec     dx
+        jnz     3b
+        loop    ms
+        ret
+key:    cmp     byte ptr [apart], 0
+        jne     5f
+        push    cx                              # AL arrives from the keyboard, and its interrupt is over
         mov     ah, al
         cli
         mov     al, 0xD2
@@ -281,6 +419,23 @@ key:    push    cx                              # AL arrives from the keyboard, 
 1:      in      al, 0x64
         loop    1b
         pop     cx
+        ret
+5:      push    ecx
+        mov     ah, al
+        mov     al, 0xD2
+        out     0x64, al
+        mov     al, ah
+        out     0x60, al
+1:      in      al, 0x64
+        test    al, 1
+        jz      1b
+        in      al, 0x60
+        inc     word ptr [taken]
+        push    dx                              # the next byte no sooner than from the keyboard: more than 2 ms
+        mov     cx, 3
+        call    ms
+        pop     dx
+        pop     ecx
         ret
 clear:  xor     ax, ax
         mov     [count], ax
@@ -433,7 +588,9 @@ sx:     .word   0
 sy:     .word   0
 games:  .word   0
 seconds: .word  0
+taken:  .word   0
 seen:   .byte   0
+apart:  .byte   0
 last:   .byte   0
 game_key: .byte 0
 com:    .incbin "build/dos/KEYMOUSE.COM"
