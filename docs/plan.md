@@ -11,7 +11,7 @@ Numbers are measured with yosys 0.72 and nextpnr 0.11 at speed grade 6 unless th
 | 1. The PC in simulation, as it will be built | the disk test passes and FreeDOS boots | done, 26 December 2026 |
 | 2. First light | the BIOS screen is on the monitor | done, 26 December 2026 |
 | 3. DOS from the SD card, USB keyboard | a real-mode game plays | done, 27 December 2026 |
-| 4. Sound over HDMI and on the jack | a protected-mode game plays with music | sound works on the board; the game is still to be tried |
+| 4. Sound over HDMI and on the jack | a protected-mode game plays with music | done, 27 December 2026: Doom |
 | 5. Mouse | it moves in a DOS program | open |
 | 6. Speed | 50 MHz | open, the PC runs at 37.5 MHz |
 | 7. SVGA at 640x480 | a program that asks for VESA mode 101h shows its picture | later |
@@ -22,10 +22,7 @@ Numbers are measured with yosys 0.72 and nextpnr 0.11 at speed grade 6 unless th
 1. **Keyboard drop-outs.** A USB keyboard on US2 sometimes disappears from the bus and is found again after replugging. The cause is
    not known. The host reports "nothing attached" and hardly any transmission errors, so the suspects are the contact, the 5 V on US2 and
    the keyboard's own firmware. The wires' levels and a count of the losses can be read at ports 204h-207h, and `dos/usblog.S` logs them.
-2. **Louder music.** On the board, Wolf3D's OPL3 music is much quieter than its effects: 13 to 27 dB, measured in simulation with the FM
-   volume at maximum. `patches/0013` makes the OPL3 four times louder; it is still to be heard on the board.
-3. **Doom with music,** to finish step 4. Its effects play; its music was not heard before patch 0013.
-4. **Mouse:** a USB hub on US2, a second USB port on GPIO pins, or Bluetooth through the ESP32.
+2. **Mouse:** a USB hub on US2, a second USB port on GPIO pins, or Bluetooth through the ESP32.
 
 ## Decisions
 
