@@ -99,12 +99,13 @@ images over WiFi. For the receiver:
 
 | | open486 at 100 MHz | Here at 40 MHz, *estimate* | Measured on the board, 37.5 MHz |
 |---|---|---|---|
-| TOPBENCH | 471 | 190; upstream puts a fast 486DX2-66 at 173 | |
-| 3DBench 1.0c | 95.6 | 38 | |
+| TOPBENCH | 471 | 190; upstream puts a fast 486DX2-66 at 173 | 175 |
+| 3DBench 1.0c | 95.6 | 38 | 35.1 |
 | Doom, full detail | 50.4 fps | 20 fps | 19.6 fps |
 
-The left column is upstream's own; the estimate is scaled with the clock. Measured so far is only Doom: the shareware version's
+The left column is upstream's own; the estimate is scaled with the clock. Doom is the shareware version's
 `doom -timedemo demo3` with sound and the status bar, 2134 frames in 3815 ticks of 1/35 s.
+PC Player Benchmark (`pcpbench /vgamode /once`) gives 7.5 fps. SpeedSys 4.78 hangs at "Memory type", and 3DBench 1.0 stops with "Packed file is corrupt"; neither has been looked into.
 
 The worst paths start at the output of a level 1 cache RAM, and more than half of their time is wiring. The first steps toward 50 MHz:
 

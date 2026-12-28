@@ -1,6 +1,6 @@
 # Development
 
-How to simulate, build and test la486. The [README](../README.md) has the short way to a running board.
+How to simulate, build and test la486. The [README](../README.md) has the short way to a running board, the [guide](guide.md) tells how to use it.
 
 ## Layout
 
@@ -70,12 +70,29 @@ first lines say how.
 
 ## Build
 
+You need yosys with the slang plugin, nextpnr-ecp5, ecppack and openFPGALoader (all in the
+[OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build)); Python 3 and GNU binutils.
+
 ```bash
 synth/build.sh          # yosys, then nextpnr with four seeds -> build/ulx3s/ulx3s_pc.bit
+openFPGALoader -b ulx3s build/ulx3s/ulx3s_pc.bit        # until power-off
 ```
 
 yosys takes 4 minutes, nextpnr from 20 minutes to more than an hour with 2 GB of memory per seed. `SEEDS="1 2"` runs fewer of them,
 `LIMIT=10800` gives them more seconds, and `synth`, `place` or `pack` as argument runs one stage.
+
+## Make an SD card
+
+From `FD13LITE.img` of [FreeDOS 1.3 LiteUSB](https://www.freedos.org/download/), FreeDOS game packages and the DOS extenders that 32-bit
+programs need. `tools/make_card.py --help` says where to get them. For the command `mouse`, add `ctmouse.zip`.
+
+```bash
+dos/build.sh
+tools/make_card.py FD13LITE.img card.img game.zip dos32a.zip csdpmi7b.zip emu387.dxe
+sudo tools/write_card.sh card.img /dev/sdX              # ERASES the card, after a backup of its first 520 MB
+```
+
+`tools/release.sh FD13LITE.img BITSTREAM.bit` makes the files of a release, with free software only.
 
 ## Test the board
 

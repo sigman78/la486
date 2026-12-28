@@ -1,0 +1,68 @@
+# Using the PC
+
+For a board that runs already; the [README](../README.md) has the way there. The commands run on the computer at US1, in this repository.
+
+## Copy files
+
+With DOS at its prompt:
+
+```bash
+tools/send.py mygame/ 'C:\GAMES'                        # to the PC
+tools/send.py --get 'C:\GAMES\DOOM\DOOM00.PCX' .        # from the PC
+```
+
+`tools/console.py` turns the terminal into the PC's keyboard; Ctrl-] ends it.
+
+## Take a screenshot
+
+```bash
+tools/shot.py picture.png
+```
+
+It works while a DOS program runs. [More about it](development.md#screenshots-over-the-serial-cable).
+
+## Start without a computer
+
+Written into the board's flash, the PC starts by itself when the board gets power:
+
+```bash
+openFPGALoader -b ulx3s --dump-flash --file-size 16777216 flash-before.bin    # keep what is in the flash now
+openFPGALoader -b ulx3s -f la486-ulx3s-85f.bit                                # into the flash
+```
+
+To go back, write `flash-before.bin` the same way.
+
+## Setup and clock
+
+Press Del at the start for Setup; Ctrl-Alt-Del restarts the PC. If the start screen is gone too fast, turn "Quick boot" off. What is changed there is
+kept in the flash, in two blocks near its end: F90000h and FD0000h.
+
+The date and time come from the board's clock chip. It needs a CR1225 battery in the board's holder to go on without power. DOS's `date`
+and `time` set it, and so does every run of `tools/send.py`; `tools/send.py --time --quit` does only that.
+
+## The keyboard as a mouse
+
+Type `mouse` before starting a program that needs one. It loads `KEYMOUSE` and FreeDOS's mouse driver, CTMOUSE. Scroll Lock then switches
+between keyboard and mouse. For keyboards without that key, `mouse F12` or `mouse F11` adds another one. `mouse 6` starts with speed 6 of 7;
+without a number it is 4.
+
+| Keys | While the mouse is on |
+|---|---|
+| Arrows, keypad | move, faster the longer they are held; slowly with Shift |
+| Space, Z, keypad 5 | left button |
+| X, keypad + | right button |
+| C, keypad - | middle button |
+| [ and ] | slower and faster |
+
+All other keys keep working. Protected-mode games such as Doom take the keyboard for themselves, and there it has no effect.
+
+## Expanded memory (EMS)
+
+Programs that ask for it need Jemm from FreeDOS, which is not on the card image. Jemm has to be told where its page frame goes:
+
+```
+JEMM386 LOAD I=D000-DFFF
+```
+
+Without that it only warns, and the program then loads its data over the BIOS's. Second Reality by Future Crew plays from start to end this
+way, with "SoundBlaster (mono)".
