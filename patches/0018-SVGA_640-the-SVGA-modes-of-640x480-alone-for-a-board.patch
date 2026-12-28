@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Mon, 28 Dec 2026 12:24:32 -0800
+Subject: [PATCH] SVGA_640: the SVGA modes of 640x480 alone, for a board with
+ one pixel clock
+
+The scanout, the display registers and the VGA BIOS offer 640x480 in 256 and 65,536 colours; 800x600 and
+1024x768 need pixel clocks of 40 and 65 MHz. Without the define and the BIOS's option nothing changes.
+---
+ bios/vga/Makefile          |  4 +++-
+ bios/vga/tables/vbe.S      | 10 +++++++++-
+ hw/rtl/port/svga_scanout.v |  6 ++++++
+ hw/rtl/top/pc_soc.v        |  6 +++++-
+ 4 files changed, 23 insertions(+), 3 deletions(-)
+
+diff --git a/bios/vga/Makefile b/bios/vga/Makefile
+index 52bcb80..e34d918 100644
+--- a/bios/vga/Makefile
++++ b/bios/vga/Makefile
+@@ -5,10 +5,12 @@
+ #   make test       -> build/rom/vga/vgadump_rom.bin (64 KB simulation system ROM, sim/vgabios)
+ #                      build/rom/vga/vgadump_disk.img (boot disk for QEMU, tools/vgabios_qemu.py)
+ #   make vbetest    -> build/rom/vga/vbedump_rom.bin / vbedump_disk.img (the VBE test, the same way)
++#   make SVGA_640=1 -> only the VBE modes of 640x480, for hardware with the define SVGA_640
+ #   make LOG=1      -> debug build: every INT 10h call logged (docs/VGA_BIOS_IMPL.md 2.9)
+ ROOT  := ../..
+ B     := $(ROOT)/build/rom/vga
+ LOG   ?= 0
++SVGA_640 ?= 0
+ VERSION ?= 0.2
+ FONTS := $(B)/font8x8.bin $(B)/font8x14.bin $(B)/font8x16.bin
+ SRCS  := $(wildcard *.S inc/*.inc tables/*.S)
+@@ -26,7 +28,7 @@ $(B)/version.inc: Makefile
+ 	printf '.macro VERSION_STR\n.ascii "$(VERSION)"\n.endm\n' > $@
+ 
+ $(B)/vgabios.bin: $(SRCS) vgabios.ld $(FONTS) $(B)/version.inc $(ROOT)/tools/mkrom.py
+-	as --32 -I . -I inc -I $(B) --defsym LOG=$(LOG) -o $(B)/vgabios.o vgabios.S
++	as --32 -I . -I inc -I $(B) --defsym LOG=$(LOG) --defsym SVGA_640=$(SVGA_640) -o $(B)/vgabios.o vgabios.S
+ 	ld -m elf_i386 -T vgabios.ld -Map $(B)/vgabios.map -o $(B)/vgabios.elf $(B)/vgabios.o
+ 	objcopy -O binary $(B)/vgabios.elf $(B)/vgabios.raw
+ 	python3 $(ROOT)/tools/mkrom.py $(B)/vgabios.raw -o $@ --size 32768
+diff --git a/bios/vga/tables/vbe.S b/bios/vga/tables/vbe.S
+index da9fb89..11079d1 100644
+--- a/bios/vga/tables/vbe.S
++++ b/bios/vga/tables/vbe.S
+@@ -1,28 +1,36 @@
+ # Copyright 2026 Vayner Systems - Apache License 2.0 (see LICENSE / NOTICE)
+ #
+ # VBE tables (docs/VGA_BIOS_IMPL.md 2.8): the modes svga_scanout shows, the strings of 4F00h.
++# SVGA_640=1: only those of 640x480, as the hardware's define of that name.
+ 
+ # mode entries, 8 bytes: mode, XRES, YRES, bits per pixel, bytes per pixel
+         .p2align 1
+ vbe_modes:
+         .word   0x101, 640, 480
+         .byte   8, 1
++        .if     SVGA_640 == 0
+         .word   0x103, 800, 600
+         .byte   8, 1
+         .word   0x105, 1024, 768
+         .byte   8, 1
++        .endif
+         .word   0x111, 640, 480
+         .byte   16, 2
++        .if     SVGA_640 == 0
+         .word   0x114, 800, 600
+         .byte   16, 2
+         .word   0x117, 1024, 768
+         .byte   16, 2
++        .endif
+         .word   0xFFFF
+-        .set VBE_NMODES, 6
+ 
+ # the list 4F00h points at (VideoModePtr), in ROM for a VBE 1.x caller
+ vbe_modelist:
++        .if     SVGA_640
++        .word   0x101, 0x111, 0xFFFF
++        .else
+         .word   0x101, 0x103, 0x105, 0x111, 0x114, 0x117, 0xFFFF
++        .endif
+ vbe_modelist_end:
+ 
+ vbe_s_oem:      .asciz  "Vayner Systems VGA BIOS"
+diff --git a/hw/rtl/port/svga_scanout.v b/hw/rtl/port/svga_scanout.v
+index 3727ab2..d1fdb05 100644
+--- a/hw/rtl/port/svga_scanout.v
++++ b/hw/rtl/port/svga_scanout.v
+@@ -5,6 +5,7 @@
+ //   1  800x600  @ 60 Hz   40.000 MHz                  1056 x 628   +hsync +vsync
+ //   2 1024x768  @ 60 Hz   65.000 MHz (board: 64.951)
+ //                                                     1344 x 806   -hsync -vsync
++// SVGA_640: only the first, for a board without the other two clocks.
+ // clk_sel tells the clock mux which pixel clock to use (clk domain, from the mode).
+ //
+ // DMA side (ui_clk): reads the frame from DDR3 through the MIG arbiter in
+@@ -93,8 +94,13 @@ module svga_scanout #(
+ 
+ // ================================================================ mode decode (clk)
+ wire m640  = mode_xres == 16'd640  && mode_yres == 16'd480;
++`ifdef SVGA_640
++wire m800  = 1'b0;
++wire m1024 = 1'b0;
++`else
+ wire m800  = mode_xres == 16'd800  && mode_yres == 16'd600;
+ wire m1024 = mode_xres == 16'd1024 && mode_yres == 16'd768;
++`endif
+ wire bpp_ok = mode_bpp == 8'd8 || mode_bpp == 8'd16;
+ wire mode_ok = mode_enabled && bpp_ok && (m640 || m800 || m1024);
+ wire [1:0] mode_id = m1024 ? 2'd2 : m800 ? 2'd1 : 2'd0;
+diff --git a/hw/rtl/top/pc_soc.v b/hw/rtl/top/pc_soc.v
+index 20f9876..4a4823d 100644
+--- a/hw/rtl/top/pc_soc.v
++++ b/hw/rtl/top/pc_soc.v
+@@ -1383,7 +1383,11 @@ wire [79:0] asvga_pos;                          // picture positions (ASVGA 20h-
+ wire        asvga_win_en;                       // (H1) the bank window at A0000 (mem_map)
+ wire [7:0]  asvga_win_bank;
+ 
+-asvga #(.VRAM_64K(VRAM_64K)) asvga_regs (
++asvga #(.VRAM_64K(VRAM_64K)
++`ifdef SVGA_640
++    , .MAX_XRES(16'd640), .MAX_YRES(16'd480)
++`endif
++) asvga_regs (
+     .clk(clk), .rst_n(rst_n),
+     .io_address(io_address), .io_byteenable(io_byteenable),
+     .io_read(io_read), .io_write(io_write), .io_writedata(io_writedata),

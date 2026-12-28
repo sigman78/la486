@@ -69,7 +69,7 @@ START_FILES = [('Games', [
     ('', [('raptor', r'GAMES\RAPTOR', 'RAP.EXE'), ('tyrian', r'GAMES\TYRIAN', 'TYRIAN.EXE'), ('duke2', r'GAMES\DUKE2', 'NUKEM2.EXE'),
     ('jazz', r'GAMES\JAZZ', 'JAZZ.EXE'), ('omf', r'GAMES\OMF', 'OMF.EXE'), ('pinball', r'GAMES\PINBALL', 'PINBALL.EXE'),
     ('xargon', r'GAMES\XARGON', 'XARGON.BAT')]),
-    ('Need SVGA', [('wing', r'GAMES\WING', 'WING.EXE'), ('snake', r'GAMES\EWSNAKE', 'EWSNAKE.EXE')]),
+    ('SVGA', [('wing', r'GAMES\WING', 'WING.EXE'), ('snake', r'GAMES\EWSNAKE', 'EWSNAKE.EXE')]),
     ('Need a mouse', [('blkdrop', r'GAMES\BLKDROP', 'BLKDROP.EXE')]),
     ('Music', [('play', 'MUSIC', r'C:\SOUND\OPENCP\CP.EXE')]),
     ('Tools', [('vc', None, r'C:\VC\VC.COM'), ('tp', None, r'C:\TP\TURBO.EXE')]),

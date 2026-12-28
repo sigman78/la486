@@ -145,7 +145,7 @@ module ulx3s_pc #(
         .i2c_scl_low(scl_low), .i2c_sda_low(sda_low), .i2c_scl(gpdi_scl), .i2c_sda(gpdi_sda),
         .vga_hs(hsync), .vga_vs(vsync), .vga_blank_n(de), .vga_r(red), .vga_g(green), .vga_b(blue),
         .vga_clock_select(clock_select), .vga_60hz(!sw[0]),
-        .clk_svga(clk_pix), .rst_svga_n(!rst_pix), .svga_clock_select(),          // (the lean PC has no SVGA modes)
+        .clk_svga(clk_pix), .rst_svga_n(!rst_pix), .svga_clock_select(),          // (SVGA_640: 640x480 only, 25 MHz)
         .usb_clk(clk_usb), .usb_rst_n(!rst_usb), .usb_dp(usb_fpga_bd_dp), .usb_dm(usb_fpga_bd_dn), .usb_dev_type(), .usb2_dp(), .usb2_dm(), .usb2_dev_type(),
         .eth_tx_clk(clk), .eth_tx_en(), .eth_txd(), .eth_rx_clk(clk), .eth_rx_dv(1'b0), .eth_rx_er(1'b0), .eth_rxd(4'd0),
         .audio_l(), .audio_r(), .audio_pcm_l(card_l), .audio_pcm_r(card_r), .pc_speaker(speaker), .sb_test_tone(down[1]), .sb_led_active(), .sb_led_signal(),

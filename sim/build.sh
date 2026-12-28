@@ -4,7 +4,7 @@
 # The lean PC (scripts/lean.sh), the one that fits the chip. FULL=1 keeps those blocks, -> build/sim_full.
 set -e
 cd "$(dirname "$0")/.."; scripts/open486.sh; ROOT=$PWD; W=$ROOT/build/open486; O=$ROOT/build/sim${FULL:+_full}; mkdir -p $O
-make -s -C $W/bios/sys MEM_MB=30 > $O/bios.log; make -s -C $W/bios/vga >> $O/bios.log
+make -s -C $W/bios/sys MEM_MB=30 > $O/bios.log; make -s -B -C $W/bios/vga SVGA_640=$([ -n "$FULL" ] && echo 0 || echo 1) >> $O/bios.log
 cat $W/build/rom/sys/sysbios.bin $W/build/rom/vga/vgabios.bin > $O/rom.bin
 python3 $W/tools/bin2hex32.py $O/rom.bin $O/rom.hex --total 0x18000
 R=$W/hw/rtl
@@ -12,7 +12,7 @@ R=$W/hw/rtl
 # without core 2 and the x87 units (fpu_decode stays: it knows the instructions' forms)
 SRC=$(sed 's/#.*//' $R/pc_soc.f | grep -v 'cpu_core2\|c3_fpu\.v\|fpu3/\|fpu/fpu\.v\|fpu_arith\|fpu_fpipe' | sed "s|[^ ]*hw/rtl|$R|")
 DEF="CORE3 SYS1CLK DDR1CLK NO_FPU L2_CACHE SCAN_BRAM BLT_BRAM UART_KBD NO_NE2000 LA486 RAM_COLLIDE $DEFINES"
-[ -n "$FULL" ] || DEF="$DEF USB_ONE_PORT"
+[ -n "$FULL" ] || DEF="$DEF USB_ONE_PORT SVGA_640"
 verilator --binary -j 16 -Wno-fatal -Wno-lint -Wno-style -Wno-USEBEFOREDECL --timing --threads ${THREADS:-4} -O3 -CFLAGS -O2 --assert \
   -I$R/cpu/core2 -I$R/cpu/core3 -I$R/fpu -I$R/fpu3 $(printf -- '+define+%s ' $DEF) --top-module tb_sysbios \
   -GCAPTURE=1 -GMAX_CYCLES=900000000 -GROM_HEX='"build/rom.hex"' -GCFG_HEX='"build/cfg.hex"' -GFRAME_FILE='"build/frame.ppm"' \

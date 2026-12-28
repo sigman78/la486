@@ -1,5 +1,6 @@
-# NOVESA.COM: answers every VESA call (INT 10h, AH = 4Fh) with "there is none". The board's PC has no SVGA modes, but the VGA BIOS of
-# open486 says that it has: a program that takes one draws where nobody can see it. Stays resident.
+# NOVESA.COM: answers every VESA call (INT 10h, AH = 4Fh) with "there is none". For la486 up to v0.2: that PC has no SVGA modes, but its VGA
+# BIOS says that it has, and a program that takes one draws where nobody can see it. Stays resident. A later la486 has the modes of 640x480
+# and does not offer 800x600 (103h): there this program does nothing, so a card works with both.
         .intel_syntax noprefix
         .code16
         .globl _start
@@ -21,6 +22,17 @@ install:
         mov     dx, OFFSET none
         cmp     ax, 0x004F
         jne     3f                              # nothing to hide, or here already
+        mov     ax, 0x4F01
+        mov     cx, 0x103
+        push    es
+        mov     di, OFFSET buffer
+        push    cs
+        pop     es
+        int     0x10
+        pop     es
+        mov     dx, OFFSET honest
+        cmp     ax, 0x004F
+        jne     3f
         mov     ax, 0x3510
         int     0x21
         mov     word ptr [old], bx
@@ -37,4 +49,5 @@ install:
         int     0x21
         ret
 none:   .ascii  "No VESA here.\r\n$"
+honest: .ascii  "SVGA: 640x480.\r\n$"
 buffer: .fill   512
