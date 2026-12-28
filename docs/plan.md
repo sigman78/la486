@@ -22,9 +22,16 @@ Numbers are measured with yosys 0.72 and nextpnr 0.11 at speed grade 6 unless th
 1. **Keyboard drop-outs.** A USB keyboard on US2 sometimes disappears from the bus and is found again after replugging. The cause is
    not known. The host reports "nothing attached" and hardly any transmission errors, so the suspects are the contact, the 5 V on US2 and
    the keyboard's own firmware. The wires' levels and a count of the losses can be read at ports 204h-207h, and `dos/usblog.S` logs them.
+   One keyboard with a battery, for Bluetooth and USB, drops out far more often than QMK ones do, up to 13 times in 6 minutes (replugging included), and then
+   leaves both wires low: it takes its own pull-up away. US2 gets its 5 V through a diode (D8), about 0.35 V less than US1, which may be too little for it.
 2. **The keyboard as a mouse:** `KEYMOUSE.COM` (`dos/keymouse.S`) feeds a mouse driver from the arrow keys. It needs no change to the FPGA. Passes in
    simulation, also with FreeDOS and CTMOUSE; BlockDrop plays with it on the board, speed keys included (27 December 2026).
-3. **A real mouse, and a keyboard without US2** (paused): Bluetooth LE through the ESP32, see [below](#the-esp32-stays-in-reset-for-now). Otherwise a USB hub on US2 or a
+3. **Comforts** (on the board since 28 December 2026): the PC starts from the flash by itself, the clock chip on the board keeps the time (`patches/0015`,
+   `sim/hwclock.sh`), Setup's changes stay in the flash (`patches/0014`, `0016`), and `tools/shot.py` takes screenshots over the cable (`patches/0017`,
+   `sim/shot.sh`). Still to check is the clock with the board unplugged: the battery in the test board seems to be empty.
+   The flash logic took a set quad-enable bit, usual on the ULX3S's chips, for a failed write; and the BIOS never looked for saved settings, because
+   the bitstream's own settings block looked like a running PC's.
+4. **A real mouse, and a keyboard without US2** (paused): Bluetooth LE through the ESP32, see [below](#the-esp32-stays-in-reset-for-now). Otherwise a USB hub on US2 or a
    second USB port on GPIO pins.
 
 ## Decisions

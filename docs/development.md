@@ -62,6 +62,9 @@ sim/ulx3s.sh usb +ms=260 +see_from=225 +usb_keys=del.txt # opens Setup
 sim/ulx3s.sh tone +ms=135 +see_from=78 +hdmi +tone       # a 1 kHz tone over HDMI -> sound.raw
 ```
 
+`sim/hwclock.sh` tests the clock chip and the settings in the flash. `sim/vgamodes.sh` shows the modes that programs make themselves by the VGA's
+registers: 320x240 (mode X), 320x400, 360x480, 256x256 and others, a split screen, and colours changed on every line.
+
 `sim/tests/hostport.S`, `sim/tests/speaker.S` and `sim/tests/opl.S` test the fast serial port, the PC speaker and the OPL3 this way; their
 first lines say how.
 
@@ -72,7 +75,7 @@ synth/build.sh          # yosys, then nextpnr with four seeds -> build/ulx3s/ulx
 ```
 
 yosys takes 4 minutes, nextpnr from 20 minutes to more than an hour with 2 GB of memory per seed. `SEEDS="1 2"` runs fewer of them,
-`LIMIT=5400` gives them more seconds, and `synth`, `place` or `pack` as argument runs one stage.
+`LIMIT=10800` gives them more seconds, and `synth`, `place` or `pack` as argument runs one stage.
 
 ## Test the board
 
@@ -104,8 +107,18 @@ it on the card. On a card without it, `tools/send.py --install` types a small lo
 Without it the bytes go the keyboard's way, at 0.8 KB a second.
 
 `tools/send.py --get 'C:\GAMES\DOOM\DOOM00.PCX' .` fetches files from the PC. A card made before that command existed needs the new `RECV.COM`
-first: `tools/send.py --install --quit`. This is also the way to a screenshot from the board: Doom started with `-devparm` writes one
-to its folder when F1 is pressed.
+first: `tools/send.py --install --quit`.
+
+Every run of `tools/send.py` also sets the PC's date and time from this computer; `tools/send.py --time --quit` does only that.
+
+## Screenshots over the serial cable
+
+`tools/shot.py picture.png` takes one while a DOS program runs. `SHOT.COM` has to be in the PC's memory; the card's startup file loads it, and it
+needs 1 KB. It stops the program, answers questions for the VGA's registers and memory (`dos/shotcore.inc`), and the picture is drawn on this
+computer. It does not work in Setup, before DOS has started, or in a program that keeps the timer interrupt from DOS. For Doom there is
+another way: started with `-devparm` it writes a screenshot to its folder when F1 is pressed.
+
+`sim/shot.sh` compares such pictures with what the model monitor gets, pixel by pixel, in eleven modes.
 
 ## Repeat the measurements
 

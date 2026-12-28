@@ -26,6 +26,10 @@ It boots FreeDOS from the card and runs real-mode games and Turbo Pascal.
 play one (below). Programs that need SVGA modes or an
 x87, such as Quake, do not run. Open Cubic Player hangs in its x87 mixer: remove `devwMixF` from `wavetabledevices` in `CP.INI`.
 
+Programs that ask for expanded memory (EMS) need Jemm from FreeDOS, and Jemm has to be told where its page frame goes:
+`JEMM386 LOAD I=D000-DFFF`. Without that it only warns, and the program then loads its data over the BIOS's. Second Reality by Future Crew
+plays from start to end this way, with "SoundBlaster (mono)".
+
 ## Quick start
 
 **Without building:** the [releases](https://github.com/sigman78/la486/releases) have the bitstream and an SD card image with FreeDOS and four
@@ -65,7 +69,20 @@ refuses 70 Hz, and switch 2 on for sound over HDMI. FIRE1 is reset.
 tools/send.py mygame/ 'C:\GAMES'
 ```
 
-`tools/console.py` turns the terminal into the PC's keyboard.
+`tools/console.py` turns the terminal into the PC's keyboard, and `tools/shot.py picture.png` takes a picture of the PC's screen.
+
+## Start without a computer
+
+```bash
+openFPGALoader -b ulx3s --dump-flash --file-size 16777216 flash-before.bin    # keep what is in the flash now
+openFPGALoader -b ulx3s -f build/ulx3s/ulx3s_pc.bit                           # into the flash
+```
+
+From then on the PC starts by itself when the board gets power. To go back, write `flash-before.bin` the same way.
+
+What is changed in Setup (Del at the start) is kept in the flash as well, in two blocks near its end: F90000h and FD0000h. The date and time
+come from the board's clock chip. It needs a CR1225 battery in the board's holder to go on without power. DOS's `date` and `time`
+set it, and so does every run of `tools/send.py`.
 
 ## The keyboard as a mouse
 
