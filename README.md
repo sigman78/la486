@@ -3,11 +3,11 @@
 A 486-class DOS PC for the [ULX3S](https://github.com/emard/ulx3s) board (Lattice ECP5-85F), built with open tools. It is a port of
 [open486](https://github.com/open486/open486_fpga), which targets a Xilinx Artix-7.
 
-| ![BIOS](docs/images/bios.png) | ![FreeDOS](docs/images/freedos.png) | ![Game](docs/images/game.png) |
+| ![BIOS](docs/images/bios.png) | ![FreeDOS](docs/images/freedos.png) | ![Doom](docs/images/doom.png) |
 | :---: | :---: | :---: |
-| BIOS | FreeDOS | Floppy Bird |
+| BIOS | FreeDOS | Doom |
 
-*Screenshots from the Verilator simulation of the PC.*
+*Doom: taken on the board, with its own screenshot key. The other two are from the Verilator simulation of the PC.*
 
 ## The PC
 
