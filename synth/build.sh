@@ -3,6 +3,7 @@
 #   synth   yosys -> net.json        place   nextpnr, all seeds at once -> pnr.N.log, r.N.json, N.config
 #   pack    the seed with the fastest PC clock that also reaches the other clocks -> the bitstream
 #   FAST=1: with the patched yosys and nextpnr in .tools/fast (toolchain/) and a race of six seeds (synth/race.py) -> build/ulx3s_fast. Minutes, not an hour.
+# GOAL=40: place and route for a CPU clock of 40 MHz, for some margin; it still runs at 37.5. For a release.
 # KEEP=1: with the sources as they are. TAG=x: in build/ulx3sx. Without an argument: all of them. Loading it is not done here: docs/development.md.
 set -e
 cd "$(dirname "$0")/.."; ROOT=$PWD; SLANG="-m slang"
@@ -29,6 +30,7 @@ if [ $STEP = all ] || [ $STEP = synth ]; then
   python3 -I $ROOT/synth/check_roms.py net.json $SRC/rom.hex $SRC/cfg.hex
   echo "synth ($((SECONDS - s)) s): $(grep -E 'LUT4|TRELLIS_FF|DP16KD|MULT18X18D|CCU2C|TRELLIS_DPR16X4' stat.txt | tr -s ' ' | tr '\n' ';')"
 fi
+rm -f goal.lpf; [ -z "$GOAL" ] || { echo "FREQUENCY NET \"app_reset.clk\" $GOAL MHZ;" > goal.lpf; PNR="--lpf goal.lpf $PNR"; }
 N="nextpnr-ecp5 --85k --package CABGA381 --speed 6 --json net.json --lpf $ROOT/synth/ulx3s.lpf --timing-allow-fail --placer-heap-timingweight 30 $PNR"
 if [ $STEP = all ] || [ $STEP = place ]; then
  if [ -n "$FAST" ]; then python3 -I $ROOT/synth/race.py "${SEEDS:-1 2 3 4 5 6}" -- $N; else
