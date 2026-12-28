@@ -22,7 +22,8 @@ Numbers are measured with yosys 0.72 and nextpnr 0.11 at speed grade 6 unless th
 1. **Keyboard drop-outs.** A USB keyboard on US2 sometimes disappears from the bus and is found again after replugging. The cause is
    not known. The host reports "nothing attached" and hardly any transmission errors, so the suspects are the contact, the 5 V on US2 and
    the keyboard's own firmware. The wires' levels and a count of the losses can be read at ports 204h-207h, and `dos/usblog.S` logs them.
-2. **Mouse:** a USB hub on US2, a second USB port on GPIO pins, or Bluetooth through the ESP32.
+2. **Mouse, and a keyboard without US2:** Bluetooth LE through the ESP32, see [below](#the-esp32-stays-in-reset-for-now). Otherwise a USB hub on US2 or a
+   second USB port on GPIO pins.
 
 ## Decisions
 
@@ -73,10 +74,17 @@ centered in 480 lines. A switch on the board brings the original timing back.
 open486's USB host knew only low-speed devices. Most keyboards are full speed and cannot change that, so `patches/0009` adds it.
 Hubs are not supported.
 
-### The ESP32 stays in reset
+### The ESP32 stays in reset, for now
 
-It shares pins with the SD card. Later uses, in order of value: Bluetooth keyboard and mouse
-([blekbd](https://github.com/sigman78/blekbd) covers much of the HID side), the date from the network, disk images over WiFi.
+It shares pins with the SD card. Its first use will be a receiver for a Bluetooth LE keyboard and mouse; later the date from the network and disk
+images over WiFi. For the receiver:
+
+- The PC has a virtual PS/2 keyboard and mouse (`ps2_device.v`). The ESP32 sends their bytes over a serial line of its own, so the FPGA
+  needs little more than a UART.
+- ESP-IDF's `esp_hid_host` example is the starting point. [blekbd](https://github.com/sigman78/blekbd) is the other side, a Bluetooth
+  keyboard on an ESP32-C6; its serial protocol can be reused.
+- The firmware must leave GPIO 2, 4 and 12 to 15 alone: they are the SD card's. GPIO12 (`sd_d[2]`) has to be low when the ESP32 leaves its
+  reset, unless its efuse fixes the flash voltage. The FPGA can hold it low for that moment, so no efuse needs to be burnt (not tried yet).
 
 ## Speed
 
