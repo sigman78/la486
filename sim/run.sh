@@ -20,7 +20,8 @@ cd "$R"; s=$SECONDS
 # the space bar ends the BIOS's wait at its start screen
 printf '%s\n' '0 00' '20000 29' '20000 f0' '0 29' > keys.txt
 [[ " $* " == *" +keys="* ]] || set -- +keys=keys.txt "$@"
-$O/obj/Vtb_sysbios +sd_bin=disk.img "$@" > sim.log 2>&1 & P=$!
+SD=+sd_bin=disk.img; [ $(stat -c %s disk.img) -le 33554432 ] || SD=+sd_file=disk.img      # the card model's own memory ends at 32 MB
+$O/obj/Vtb_sysbios $SD "$@" > sim.log 2>&1 & P=$!
 trap 'kill $P 2>/dev/null; exit 1' TERM INT; wait $P || true
 cp build/console.txt .; for f in build/*.ppm; do [ -f "$f" ] && python3 $W/tools/ppm2png.py "$f" "$(basename "$f" .ppm).png" > /dev/null; done
 echo "$N ($((SECONDS - s)) s): $(grep -aE 'RESULT|ERROR|TIMEOUT|rule for' sim.log | sort | uniq -c | head -5 | tr -s ' ' | tr '\n' ';') $(grep -a 'SDRAM model' sim.log)"
