@@ -27,7 +27,16 @@ x87, such as Quake, do not run. Open Cubic Player hangs in its x87 mixer: remove
 
 ## Quick start
 
-Needs a ULX3S with the 85F and 32 MB of SDRAM; yosys with the slang plugin, nextpnr-ecp5, ecppack and openFPGALoader (all in the
+**Without building:** the [releases](https://github.com/sigman78/la486/releases) have the bitstream and an SD card image with FreeDOS and four
+free games, Freedoom among them. For a ULX3S with the 85F and 32 MB of SDRAM:
+
+```bash
+openFPGALoader -b ulx3s la486-ulx3s-85f.bit             # until power-off
+unzip la486-sdcard.img.zip
+sudo tools/write_card.sh la486-sdcard.img /dev/sdX      # ERASES the card (1 GB or more), after a backup of its first 520 MB
+```
+
+Then go on with step 3. **To build it yourself** you need yosys with the slang plugin, nextpnr-ecp5, ecppack and openFPGALoader (all in the
 [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build)); Python 3 and GNU binutils.
 
 **1. Build and load the bitstream.** Placing and routing takes from 20 minutes to more than an hour.
