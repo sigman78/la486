@@ -132,6 +132,8 @@ class PC:
         if ah == 9: s = self.at(dx, 200).split(b"$")[0].decode(); self.screen += s; self.busy = True; end()
         elif ah == 2: self.screen += chr(dx & 255); end()
         elif ah == 0x25: end()
+        elif ah == 0x2B: self.date = (cx, dx >> 8, dx & 255); end(0)
+        elif ah == 0x2D: self.clock = (*self.date, cx >> 8, cx & 255, dx >> 8); end(0)
         elif ah == 0x4C: self.done = ax & 255; self.busy = False; uc.emu_stop()
         elif ah in (0x3C, 0x5B):
             p = name()
@@ -257,6 +259,8 @@ else:
             t = os.stat(T + "/game.exe"); code, text, _ = send(pc, T + "/game.exe", "C:\\GAMES", "--quit", rate=QUICK); lt = time.localtime(t.st_mtime)
             check(pc.stamp == (lt.tm_hour << 11 | lt.tm_min << 5 | lt.tm_sec // 2, lt.tm_year - 1980 << 9 | lt.tm_mon << 5 | lt.tm_mday), "with the file's date and time")
             check(code == 0 and pc.runs == ["C:\\RECV"], f"the receiver was started once: {pc.runs}")
+            pc.clock = (1980, 1, 1, 0, 0, 0); code, text, _ = send(pc, "--time", "--quit", rate=QUICK); apart = time.time() - time.mktime((*pc.clock, 0, 0, -1))
+            check(code == 0 and -2 < apart < 20 and "is set" in text, f"--time: {pc.clock}, {apart:.1f} s ago")
     if case == "refuse":
         os.mkdir(D + "/c/G"); open(D + "/c/G/GAME.EXE", "wb").write(b"old")
         code, text, _ = send(pc, T + "/game.exe", "C:\\G", rate=QUICK)

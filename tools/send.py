@@ -4,6 +4,7 @@
     tools/send.py FILE... 'C:\\GAMES\\DOOM'     files, or folders with all that is in them; the target folder is made if missing
     tools/send.py --get 'C:\\GAMES\\DOOM\\DOOM00.PCX'... FOLDER     the other way: files from the PC into a folder here
     tools/send.py --install                    put the receiver on the disk (once): types a small loader, sends RECV.COM through it
+    tools/send.py --time                       set the PC's clock from this computer's. Every other run does that, too
     --force    replace files that are there    --quit    end the receiver afterwards, back to the prompt (it ends by itself after two minutes)
 
 On the PC runs RECV.COM (dos/recv.S, dos/build.sh). It is started by typing its name, reads the bytes that the board would type as
@@ -253,6 +254,12 @@ def find(line, tries):
     return True
 
 
+def set_time(line):
+    """DOS's clock, and through it the PC's. A RECV.COM from before this says that it does not know it: then not."""
+    t = time.localtime(time.time() + 0.2)
+    return line.ask("T", struct.pack("<HBBBBB", t.tm_year, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, min(t.tm_sec, 59)))[0]
+
+
 def go_fast(line):
     if line.fast or line.ask("F", b"\x03")[0] != 0:             # a bitstream without the port says no
         return
@@ -308,12 +315,13 @@ def main():
     p.add_argument("--get", action="store_true")
     p.add_argument("--force", action="store_true")
     p.add_argument("--quit", action="store_true")
+    p.add_argument("--time", action="store_true")
     p.add_argument("--port", default="/dev/ttyUSB0")
     p.add_argument("--rate", type=float, default=780.0, help="bytes a second")
     p.add_argument("--slow", action="store_true", help="not through the fast port")
     p.add_argument("--verbose", action="store_true")
     a = p.parse_args()
-    if len(a.what) == 1 or not (a.what or a.install or a.quit):
+    if len(a.what) == 1 or not (a.what or a.install or a.quit or a.time):
         p.error("files and a target folder, or --install")
     if a.get and (a.install or not a.what or not os.path.isdir(a.what[-1])):
         p.error("--get takes files on the PC and a folder here")
@@ -336,6 +344,11 @@ def main():
             if not hello(line, 4):
                 raise Failed("no answer. Is the PC at its DOS prompt, KEYMOUSE's mouse off, and RECV.COM on its disk (--install)?")
         there_it_is = True
+        status = set_time(line)
+        if a.time and status:
+            raise Failed(f"the clock: {ERRORS.get(status, status) if status != 0xFF else 'DOS refused the date'}" + (". Replace it: send.py --install" if status == 0xFE else ""))
+        if a.time:
+            print(time.strftime("the PC's clock is set: %Y-%m-%d %H:%M"))
         if a.what and not a.slow:
             go_fast(line)
         for f in folders:

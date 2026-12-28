@@ -243,6 +243,23 @@ c_fast:                                         # 1: the port at the old rate, 3
     mov [wanted], al
     xor al, al
 1:  ret
+c_time:                                         # year (2), month, day, hour, minute, second
+    mov cx, [buf]
+    mov dx, [buf + 2]
+    xchg dl, dh
+    mov ah, 0x2B
+    int 0x21
+    test al, al
+    jnz 1f
+    mov cx, [buf + 4]
+    xchg cl, ch
+    mov dh, [buf + 6]
+    xor dl, dl
+    mov ah, 0x2D
+    int 0x21
+1:  mov di, offset answer + 6                   # al: 0, or FFh, DOS does not like it
+    ret
+
 c_exit:
     mov di, offset answer + 6
     xor al, al
@@ -542,6 +559,7 @@ commands:
     .byte 'K'; .word c_kill
     .byte 'R'; .word c_read
     .byte 'F'; .word c_fast
+    .byte 'T'; .word c_time
     .byte 'X'; .word c_exit
     .byte 0
 hello:   .ascii "RECV: waiting for files from the serial cable. Esc ends.\r\n$"
