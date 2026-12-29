@@ -2,15 +2,15 @@
 # The bitstream for the ULX3S -> build/ulx3s/ulx3s_pc.bit. usage: [SEEDS="1 2 3"] [SYNTH="-abc9"] build.sh [synth|place|pack]
 #   synth   yosys -> net.json        place   nextpnr, all seeds at once -> pnr.N.log, r.N.json, N.config
 #   pack    the seed with the fastest PC clock that also reaches the other clocks -> the bitstream
-#   FAST=1: with the patched yosys and nextpnr in .tools/fast (toolchain/) and a race of six seeds (synth/race.py) -> build/ulx3s_fast. Minutes, not an hour.
+#   FAST=1: with the patched yosys and nextpnr of ecp5-fast-tools and its race of six seeds -> build/ulx3s_fast. Minutes, not an hour.
 # GOAL=40: place and route for a CPU clock of 40 MHz, for some margin; it still runs at 37.5. For a release.
 # KEEP=1: with the sources as they are. TAG=x: in build/ulx3sx. Without an argument: all of them. Loading it is not done here: docs/development.md.
 set -e
 cd "$(dirname "$0")/.."; ROOT=$PWD; SLANG="-m slang"
 if [ -n "$FAST" ]; then
-  [ $FAST != 1 ] || FAST=$ROOT/.tools/fast
+  [ $FAST != 1 ] || FAST=$HOME/.local/share/ecp5-fast/1             # the 1 at the end is the version
   TAG=${TAG-_fast}; PATH=$FAST/bin:$PATH; SLANG=                   # its yosys has slang inside
-  [ -x $FAST/bin/yosys ] || { echo "$FAST/bin/yosys is missing: toolchain/README.md"; exit 1; }
+  [ -x $FAST/bin/ecp5-race ] || { echo "$FAST/bin/ecp5-race is missing: https://github.com/sigman78/ecp5-fast-tools"; exit 1; }
 fi
 O=$ROOT/build/ulx3s$TAG; SRC=$ROOT/build/ulx3s; STEP=${1:-all}; mkdir -p $O; cd $O
 R=$SRC/rtl; I="-I$R/cpu/core3 -I$R/cpu/core2 -I$R/fpu3 -I$R/fpu"
@@ -33,7 +33,7 @@ fi
 rm -f goal.lpf; [ -z "$GOAL" ] || { echo "FREQUENCY NET \"app_reset.clk\" $GOAL MHZ;" > goal.lpf; PNR="--lpf goal.lpf $PNR"; }
 N="nextpnr-ecp5 --85k --package CABGA381 --speed 6 --json net.json --lpf $ROOT/synth/ulx3s.lpf --timing-allow-fail --placer-heap-timingweight 30 $PNR"
 if [ $STEP = all ] || [ $STEP = place ]; then
- if [ -n "$FAST" ]; then python3 -I $ROOT/synth/race.py "${SEEDS:-1 2 3 4 5 6}" -- $N; else
+ if [ -n "$FAST" ]; then ecp5-race "${SEEDS:-1 2 3 4 5 6}" -- $N; else
   for n in ${SEEDS:-1 2 3 4}; do rm -f r.$n.json $n.config
     ( s=$SECONDS; timeout ${LIMIT:-4000} $N --seed $n --report r.$n.json --textcfg $n.config -q -l pnr.$n.log || true
       echo "seed $n ($((SECONDS - s)) s): $(grep 'Max frequency' pnr.$n.log | tail -${CLOCKS:-5} | sed 's/.*clock *.\([^:]*\).: *\([0-9.]*\) MHz (\(....\).*/\1 \2 \3/' | tr '\n' ';')" ) &

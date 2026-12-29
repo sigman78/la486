@@ -119,7 +119,7 @@ The worst paths start at the output of a level 1 cache RAM, and more than half o
 
 | Risk | What to do |
 |---|---|
-| The chip is 94 % full. At 91 % the usual tools needed from 20 minutes to more than an hour for routing, and some seeds never finished | `FAST=1` (`toolchain/`): about 10 minutes for six seeds; add blocks only when others shrink; last resort is z486's smaller CPU |
+| The chip is 94 % full. At 91 % the usual tools needed from 20 minutes to more than an hour for routing, and some seeds never finished | `FAST=1` ([ecp5-fast-tools](https://github.com/sigman78/ecp5-fast-tools)): about 10 minutes for six seeds; add blocks only when others shrink; last resort is z486's smaller CPU |
 | The clock stays below 40 MHz | still a playable 486; see [Speed](#speed) |
 | The CPU skips segment limit checks on data, as upstream documents | a few DOS extenders and Windows 95 may misbehave; upstream plans a fix |
 | Upstream moves fast | keep the changes few and separate in `patches/`, and merge often |
