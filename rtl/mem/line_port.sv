@@ -89,29 +89,40 @@ module line_port #(
     /* verilator lint_on PINCONNECTEMPTY */
 
     // ---- one line at a time, one word a clock --------------------------------------------------
-    logic       busy, high;
+    logic       idle, high;                  // idle: nothing of a line left to do
+    logic       final_word;                  // the access offered is the line's last one
     logic [3:0] todo;                        // dwords of the line still to do; a write leaves out those without a byte
     logic [1:0] dword;                       // the first of them
     logic       step_valid, step_ready;
 
-    assign dword      = todo[0] ? 2'd0 : todo[1] ? 2'd1 : todo[2] ? 2'd2 : 2'd3;
-    assign step_valid = busy && todo != '0;
-    wire   step       = step_valid && step_ready;
-    wire   last_dword = (todo & (todo - 4'd1)) == '0;
-    assign waiting_ready = !busy || (last_dword && (todo == '0 || (step && high)));
+    // `idle` and `final_word` are worked out a clock ahead: from here the way goes on through the FIFO's pointer to its
+    // `out_valid`, and with `todo` at its start it was the slowest one of this clock.
+    assign dword         = todo[0] ? 2'd0 : todo[1] ? 2'd1 : todo[2] ? 2'd2 : 2'd3;
+    assign step_valid    = !idle;
+    wire   step          = step_valid && step_ready;
+    wire   last_dword    = (todo & (todo - 4'd1)) == '0;
+    assign waiting_ready = idle || (final_word && step_ready);
+
+    logic [3:0] wanted;                      // `todo` for the line that waits
+    always_comb for (int i = 0; i < 4; i++) wanted[i] = !waiting.write || waiting.strobe[4*i +: 4] != '0;
 
     always_ff @(posedge clk_mem) begin
         if (step) begin
-            high <= !high;
+            high       <= !high;
+            final_word <= !high && last_dword;
             if (high) todo[dword] <= 1'b0;
         end
         if (waiting_ready) begin
-            busy <= waiting_valid;
-            high <= 1'b0;
-            now  <= waiting;
-            for (int i = 0; i < 4; i++) todo[i] <= !waiting.write || waiting.strobe[4*i +: 4] != '0;
+            idle       <= !waiting_valid || wanted == '0;
+            high       <= 1'b0;
+            final_word <= 1'b0;
+            now        <= waiting;
+            todo       <= wanted;
         end
-        if (rst_mem) busy <= 1'b0;
+        if (rst_mem) begin
+            idle       <= 1'b1;
+            final_word <= 1'b0;
+        end
     end
 
     typedef struct packed {

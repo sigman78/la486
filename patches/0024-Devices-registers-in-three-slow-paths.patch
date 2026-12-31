@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SiGMan <476989+sigman78@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 02:33:35 -0800
+Subject: [PATCH] Devices: registers in three slow paths
+
+The clock chip's update takes two clocks for each step, the Sound Blaster's DSP command E2h adds one value a clock (nine in a row were the
+longest path of the PC), and the registers of the hardware cursor are written a clock later. The values are the same: 1,500 random updates of
+the clock with 749 alarms, and all 262,144 cases of E2h, against the old ones.
+---
+ hw/rtl/port/rtc146818.v | 14 ++++++++++----
+ hw/rtl/port/sb16.v      | 19 +++++++++++++------
+ hw/rtl/top/pc_soc.v     |  8 ++++++--
+ 3 files changed, 29 insertions(+), 12 deletions(-)
+
+diff --git a/hw/rtl/port/rtc146818.v b/hw/rtl/port/rtc146818.v
+index 2f51187..16a94e0 100644
+--- a/hw/rtl/port/rtc146818.v
++++ b/hw/rtl/port/rtc146818.v
+@@ -61,7 +61,11 @@ reg        amatch;
+ wire [6:0] ea = (es == E_YR || es == E_YEAR) ? 7'h09 : (es == E_MO || es == E_MON) ? 7'h08 :
+                 (es == E_SEC || es == E_AS) ? 7'h00 : (es == E_MIN || es == E_AM) ? 7'h02 :
+                 (es == E_HR || es == E_AH) ? 7'h04 : (es == E_DOW) ? 7'h06 : (es == E_DOM) ? 7'h07 : 7'h32;
+-wire [7:0] ev = ram[ea];
++// (la486) a step takes two clocks: first the field and the month's length are read into registers, then the new value is worked out and
++// written (it was one path of 20 ns through the month, a multiplier and the compare). The two start again when the CPU writes meanwhile.
++reg        ph;                                                          // the registers have this step's values
++reg  [7:0] ev;
++reg  [6:0] dim;
+ wire [6:0] alarm_a = (es == E_AS) ? 7'h01 : (es == E_AM) ? 7'h03 : 7'h05;
+ wire [7:0] alarm_v = ram[alarm_a];
+ 
+@@ -79,7 +83,7 @@ function [7:0] inc(input [7:0] v, input b);
+ endfunction
+ wire       leap = bin ? (yr[1:0] == 2'd0) : ((yr[4] == 1'b0 && yr[1:0] == 2'd0) || (yr[4] == 1'b1 && yr[1:0] == 2'd2));
+ wire [6:0] mo_n = bin ? mo[6:0] : ({ 3'd0, mo[7:4] } * 7'd10 + { 3'd0, mo[3:0] });
+-wire [6:0] dim  = (mo_n == 7'd2) ? (leap ? 7'd29 : 7'd28) :
++wire [6:0] dim_n = (mo_n == 7'd2) ? (leap ? 7'd29 : 7'd28) :
+                   (mo_n == 7'd4 || mo_n == 7'd6 || mo_n == 7'd9 || mo_n == 7'd11) ? 7'd30 : 7'd31;
+ // the field's last value and its first
+ reg  [7:0] last, first;
+@@ -109,10 +113,12 @@ wire       e_wr   = e_step && carry;
+ // ---------------------------------------------------------------- RAM write port: the CPU / boot_config, else the sequence
+ wire       c_wr   = wr && a0;
+ wire       m_wr   = mgmt_write && !mgmt_address[7];
+-wire       stall  = c_wr || m_wr;                                       // the sequence waits a clock
++wire       busy   = c_wr || m_wr;
++wire       stall  = busy || !ph;                                       // the sequence waits a clock
++always @(posedge clk) begin ph <= rst_n && es != E_IDLE && !busy && !ph; ev <= ram[ea]; dim <= dim_n; end
+ wire [6:0] w_a    = c_wr ? idx : m_wr ? mgmt_address[6:0] : ea;
+ wire [7:0] w_d    = c_wr ? wdata : m_wr ? mgmt_writedata[7:0] : f_nx;
+-always @(posedge clk) if (c_wr || m_wr || (e_wr && !stall)) ram[w_a] <= w_d;
++always @(posedge clk) if (busy || (e_wr && !stall)) ram[w_a] <= w_d;
+ 
+ wire [7:0] rega = { uip, dv, rate };
+ 
+diff --git a/hw/rtl/port/sb16.v b/hw/rtl/port/sb16.v
+index 4c1ee99..d932aaa 100644
+--- a/hw/rtl/port/sb16.v
++++ b/hw/rtl/port/sb16.v
+@@ -175,9 +175,12 @@ reg  signed [15:0] out_l, out_r;
+ reg  [7:0]  e2_val;
+ reg  [1:0]  e2_cnt;
+ reg         e2_pend;
+-function [7:0] e2_next(input [7:0] v, input [1:0] n, input [7:0] a);
++// (la486) one addition a clock: nine in a row were the longest path of the PC
++reg         e2_run;
++reg  [2:0]  e2_i;
++reg  [7:0]  e2_a;
++function [7:0] e2_t(input [1:0] n, input [3:0] i);
+     reg [7:0] t [0:8];
+-    integer i;
+     begin
+         case (n)
+             2'd0: begin t[0]=8'h01; t[1]=8'hFE; t[2]=8'hFC; t[3]=8'h08; t[4]=8'hF0; t[5]=8'h20; t[6]=8'h40; t[7]=8'h80; t[8]=8'h96; end
+@@ -185,8 +188,7 @@ function [7:0] e2_next(input [7:0] v, input [1:0] n, input [7:0] a);
+             2'd2: begin t[0]=8'hFF; t[1]=8'h02; t[2]=8'h04; t[3]=8'hF8; t[4]=8'h10; t[5]=8'hE0; t[6]=8'hC0; t[7]=8'h80; t[8]=8'h69; end
+             default: begin t[0]=8'h01; t[1]=8'hFE; t[2]=8'h04; t[3]=8'hF8; t[4]=8'hF0; t[5]=8'h20; t[6]=8'hC0; t[7]=8'h80; t[8]=8'h5A; end
+         endcase
+-        e2_next = v + t[8];
+-        for (i = 0; i < 8; i = i + 1) if (a[i]) e2_next = e2_next + t[i];
++        e2_t = t[i];
+     end
+ endfunction
+ 
+@@ -284,7 +286,7 @@ always @(posedge clk or negedge rst_n) begin
+         rate <= 16'd11025; blk8 <= 16'd2047; use_tc <= 1'b0; tc_us <= 8'd91; us_div <= 7'd0; us_cnt <= 8'd0;
+         wbusy <= 1'b0; act <= 1'b0; paused <= 1'b0; autoinit <= 1'b0; bits16 <= 1'b0; stereo <= 1'b0; signd <= 1'b0;
+         input_dir <= 1'b0; irq8 <= 1'b0; irq16 <= 1'b0;
+-        e2_val <= 8'hAA; e2_cnt <= 2'd0; e2_pend <= 1'b0; e3_act <= 1'b0; e3_i <= 6'd0; asp_init <= 1'b0; asp83 <= 8'h00;
++        e2_val <= 8'hAA; e2_cnt <= 2'd0; e2_pend <= 1'b0; e2_run <= 1'b0; e3_act <= 1'b0; e3_i <= 6'd0; asp_init <= 1'b0; asp83 <= 8'h00;
+         mix_idx <= 8'h00; mx0c <= 8'h00; mx0e <= 8'h00;
+         for (l = 0; l < 24; l = l + 1) mx[l] <= mx_def(l[4:0]);
+         mpu_has <= 1'b0; mpu_uart <= 1'b0; mpu_q <= 8'h00;
+@@ -417,6 +419,11 @@ always @(posedge clk or negedge rst_n) begin
+             else acc <= acc + rate;
+         end
+ 
++        if (e2_run) begin
++            if (e2_a[e2_i]) e2_val <= e2_val + e2_t(e2_cnt, { 1'b0, e2_i });
++            e2_i <= e2_i + 3'd1;
++            if (e2_i == 3'd7) begin e2_run <= 1'b0; e2_cnt <= e2_cnt + 2'd1; e2_pend <= 1'b1; end
++        end
+         // ---- DMA: keep the FIFO filled (playback), one byte per tick (recording)
+         if (dma16_ack) begin                    // a word from channel 5
+             dma_out <= 1'b0; dma16_req <= 1'b0;
+@@ -526,7 +533,7 @@ task exec(input [7:0] c, input [7:0] a0, input [7:0] a1, input [7:0] a2);
+         8'h08: if (a0 == 8'h03) push(8'h18);                         // ASP get version
+         8'hF8: push(8'h00);
+         8'hF9: push((a0 == 8'h0E) ? 8'hFF : (a0 == 8'h0F) ? 8'h07 : (a0 == 8'h37) ? 8'h38 : 8'h00);
+-        8'hE2: begin e2_val <= e2_next(e2_val, e2_cnt, a0); e2_cnt <= e2_cnt + 2'd1; e2_pend <= 1'b1; end
++        8'hE2: begin e2_val <= e2_val + e2_t(e2_cnt, 4'd8); e2_a <= a0; e2_i <= 3'd0; e2_run <= 1'b1; end
+         8'hF2: irq8 <= 1'b1;
+         8'hF3: irq16 <= 1'b1;
+         default: ;
+diff --git a/hw/rtl/top/pc_soc.v b/hw/rtl/top/pc_soc.v
+index 492b855..75603ce 100644
+--- a/hw/rtl/top/pc_soc.v
++++ b/hw/rtl/top/pc_soc.v
+@@ -815,8 +815,12 @@ assign mq_readdata      = mm_rv ? mm_rq : pb_readdata;
+ // 100h-27Ch the image - 32 AND rows, then the XOR colour code's bit-0 rows, then its bit-1 rows (dword i at
+ // 100h + 4i, pixel 0 of a row in bit 31). svga_scanout draws it. (clk; core 3: from c3_cross's system side, pw_*)
+ `ifdef CORE3
+-wire        cur_wr = pw_write && pw_address[31:12] == 20'hE0FFF;
+-wire [31:0] cq_address = pw_address, cq_writedata = pw_writedata;
++// (la486) a clock later: these registers are far from the CPU's write port, and nothing reads them back
++reg         cur_wr;
++reg  [31:0] cq_address, cq_writedata;
++always @(posedge clk) begin
++    cur_wr <= rst_n && pw_write && pw_address[31:12] == 20'hE0FFF; cq_address <= pw_address; cq_writedata <= pw_writedata;
++end
+ `else
+ wire        cur_wr = mq_write && mm_hit && !mm_busy;
+ wire [31:0] cq_address = mq_address, cq_writedata = mq_writedata;

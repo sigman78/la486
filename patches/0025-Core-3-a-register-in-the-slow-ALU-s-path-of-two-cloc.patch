@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SiGMan <476989+sigman78@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 02:33:35 -0800
+Subject: [PATCH] Core 3: a register in the slow ALU's path of two clocks
+
+Upstream gives this path two clocks by a constraint for Vivado (build_pc.tcl); nextpnr has none. The shift count is worked out in the first
+clock, the rest in the second. The same results and flags, proven for inputs that hold for two clocks, as c3_slow holds them.
+---
+ hw/rtl/cpu/core3/c3_slow.v    |  2 +-
+ hw/rtl/cpu/core3/c3_slowalu.v | 11 ++++++++---
+ 2 files changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/hw/rtl/cpu/core3/c3_slow.v b/hw/rtl/cpu/core3/c3_slow.v
+index d5e8077..13940cd 100644
+--- a/hw/rtl/cpu/core3/c3_slow.v
++++ b/hw/rtl/cpu/core3/c3_slow.v
+@@ -59,7 +59,7 @@ assign fm = r_al ? a_fm : m_fm;
+ // ALU
+ wire [31:0] alu_r;
+ wire [5:0]  alu_f, alu_m;
+-c3_slowalu alu(.op(r_op), .sz(r_sz), .a(r_a), .b(r_b), .cnt(r_cnt), .flags_in(r_fin), .result(alu_r), .flags_out(alu_f), .fmask(alu_m));
++c3_slowalu alu(.clk(clk), .op(r_op), .sz(r_sz), .a(r_a), .b(r_b), .cnt(r_cnt), .flags_in(r_fin), .result(alu_r), .flags_out(alu_f), .fmask(alu_m));
+ 
+ // multiplier: 33 x 33 signed (unsigned MUL: zero-extended operands)
+ reg  signed [32:0] m_a, m_b;
+diff --git a/hw/rtl/cpu/core3/c3_slowalu.v b/hw/rtl/cpu/core3/c3_slowalu.v
+index 89b33e8..3473a78 100644
+--- a/hw/rtl/cpu/core3/c3_slowalu.v
++++ b/hw/rtl/cpu/core3/c3_slowalu.v
+@@ -2,8 +2,11 @@
+ //
+ // c3_slowalu: c3_slow's combinational ALU: only the operations the slow unit gets (c3_decode: RCL / RCR, SHLD / SHRD,
+ // DAA / DAS / AAA / AAS, BT*, BSF / BSR, BSWAP). Results and flags as cpu_alu's (which core 2 keeps, and which also has the
+-// fast ALU's operations); ports and op codes as there. One funnel shifter serves the four shifts. BSWAP is the default.
++// fast ALU's operations); ports and op codes as there. (la486) The inputs have to hold for two clocks, as c3_slow does: the shift count
++// is worked out in the first one (fk, rk0). nextpnr has no exception for a path of two clocks, and it was the longest of the CPU.
++// One funnel shifter serves the four shifts. BSWAP is the default.
+ module c3_slowalu(
++    input               clk,
+     input       [4:0]   op,
+     input       [1:0]   sz,
+     input       [31:0]  a,          // destination / first operand
+@@ -44,7 +47,9 @@ always @(*) begin
+     else if (sz == 2'd1) fx = (op == A_SHLD) ? { am[15:0], bm[15:0], 33'd0 } : { 32'd0, bm[15:0], am[15:0], 1'b0 };
+     else                 fx = (op == A_SHLD) ? { am, bm, 1'b0 } : { bm, am, 1'b0 };
+ end
+-wire [4:0]  fk = rc ? (left ? rn - rk : rk - 5'd1) : (left ? 5'd0 - cnt : cnt);
++reg  [4:0]  fk;
++reg         rk0;                                        // rotate by 0
++always @(posedge clk) begin fk <= rc ? (left ? rn - rk : rk - 5'd1) : (left ? 5'd0 - cnt : cnt); rk0 <= rk == 5'd0; end
+ wire [32:0] fo = fx >> fk;                              // (the low 33 bits)
+ wire [31:0] fr = ((op == A_SHLD || op == A_SHRD) && sz == 2'd1 && left) ? { 16'd0, fo[32:17] } : (fo[32:1] & msk);
+ wire [31:0] lcv = fx[64:33];
+@@ -60,7 +65,7 @@ always @(*) begin
+     result = am; flags_out = flags_in; fmask = 6'b000000;
+     r = 32'd0; al = am[7:0]; af_bcd = 1'b0; cf_bcd = 1'b0;
+     case (op)
+-    A_RCL, A_RCR: if (rk != 5'd0) begin
++    A_RCL, A_RCR: if (!rk0) begin
+         result = fr; flags_out = { msb(fr, sz) ^ (op == A_RCL ? fc : msb(fr << 1, sz)), flags_in[4:1], fc }; fmask = 6'b100001;
+     end
+     A_SHLD, A_SHRD: if (cnt != 5'd0) begin              // 16- and 32-bit operands

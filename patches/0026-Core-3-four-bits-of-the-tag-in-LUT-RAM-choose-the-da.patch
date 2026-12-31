@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SiGMan <476989+sigman78@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 02:33:49 -0800
+Subject: [PATCH] Core 3: four bits of the tag, in LUT RAM, choose the data
+ cache's way
+
+They are there 5 ns before the block RAM's tags, so a load's data no longer waits for the full compare, which still says whether it is a hit.
+A line goes into the way that has its four bits already, if there is one, so the four ways of a set always differ in them. In simulation
+every access compares the short way with the full one.
+---
+ hw/rtl/cpu/core3/c3_mem.v | 50 ++++++++++++++++++++++++++++++++-------
+ 1 file changed, 42 insertions(+), 8 deletions(-)
+
+diff --git a/hw/rtl/cpu/core3/c3_mem.v b/hw/rtl/cpu/core3/c3_mem.v
+index 2a84039..3480af9 100644
+--- a/hw/rtl/cpu/core3/c3_mem.v
++++ b/hw/rtl/cpu/core3/c3_mem.v
+@@ -269,6 +269,30 @@ assign       snp_busy = sn_d || sn_w || sn_i;
+ assign acc = ~ini && ~eng && ~sn_d && ~sn_w && ~rp_v && ~r_bad && k_st == K_IDLE && (~wr || (wb_n <= 4'd4 && iq_n <= 4'd4)) && ~j_acc;
+ wire         take  = req && acc && ~(flush && ~wr);
+ 
++//==============================================================================================================
++// which way: four bits of the tag
++//==============================================================================================================
++// (la486) four bits of each way's tag once more, in LUT RAM: they are there 5 ns before the block RAM's tag, and they alone choose the
++// way whose data a load takes. The full tags still say whether it is a hit. That works because the four ways of a set never have the
++// same four bits: at the start they have their way's number (ini), and a line goes into the way that has its bits already, if there is
++// one (fway). An invalidated line keeps its bits. Read as the tags are, so both are always from the same clock.
++function [3:0] pbits(input [19:0] page); pbits = page[3:0] ^ page[7:4]; endfunction
++reg          fill;                          // a line is written: all its bytes, its tag and its four bits
++wire [3:0]   wpb [0:3];
++wire [3:0]   pd = pbits(e_a[31:12]);
++generate for(gw = 0; gw < 4; gw = gw + 1) begin : wayp
++    localparam [3:0] N = gw;
++    (* ram_style = "distributed" *) reg [3:0] pt [0:255];
++    reg [3:0] p_q;
++    always @(posedge clk) begin
++        p_q <= pt[ra];
++        if(ini || (fill && wway[gw])) pt[wa] <= ini ? N : pd;
++    end
++    assign wpb[gw] = p_q;
++end endgenerate
++wire [3:0]   fsame = { wpb[3] == pd, wpb[2] == pd, wpb[1] == pd, wpb[0] == pd };  // (e_idx's set: read since E_LOOK)
++wire [3:0]   fway  = |fsame ? fsame : 4'd1 << rr;
++
+ //==============================================================================================================
+ // TLB: 32 sets x 4 ways; entry { tag[14:0] = linear[31:17], page[19:0], U, W, D, UC } (39 bits)
+ //==============================================================================================================
+@@ -345,14 +369,15 @@ wire [87:0]  r_dw   = from_dw(r_ld, s_o[3:2]), w2_dw = from_dw(w2_ld, s_o[3:2]);
+ wire [15:0]  r_bd   = r_be >> { s_o[3:2], 2'b00 }, w2_bd = w2_be >> { s_o[3:2], 2'b00 };
+ reg          f_r, f_2;                      // the way that hits is the one that R / W2 writes
+ reg  [87:0]  ln;
++wire [3:0]   t_pb = pbits(t_pg);
++wire [3:0]   sel  = { wpb[3] == t_pb, wpb[2] == t_pb, wpb[1] == t_pb, wpb[0] == t_pb };    // the only way that can hit
++wire [1:0]   seln = { sel[3] | sel[2], sel[3] | sel[1] };
+ always @(*) begin
+-    ln = 88'd0;
+-    for(w = 0; w < 4; w = w + 1) begin
+-        hit[w] = tq[w][20] && tq[w][19:0] == t_pg;
+-        if(hit[w]) ln = ln | from_dw(dq[w], s_o[3:2]);
+-    end
+-    f_r = m_r && |(hit & r_way);
+-    f_2 = m_2 && |(hit & w2_way);
++    // (the tag's low four bits need no compare: they follow from the four bits and the next four)
++    for(w = 0; w < 4; w = w + 1) hit[w] = sel[w] && tq[w][20] && tq[w][19:4] == t_pg[19:4];
++    ln = from_dw(dq[seln], s_o[3:2]);       // (no hit: some way's data, which nobody uses)
++    f_r = m_r && |(sel & r_way);
++    f_2 = m_2 && |(sel & w2_way);
+     for(k = 0; k < 11; k = k + 1)
+         if(f_r && r_bd[k])       ln[k*8 +: 8] = r_dw[k*8 +: 8];
+         else if(f_2 && w2_bd[k]) ln[k*8 +: 8] = w2_dw[k*8 +: 8];
+@@ -360,6 +385,14 @@ always @(*) begin
+ end
+ wire         s_uc  = t_uc;
+ wire         s_hit = |hit;
++`ifndef SYNTHESIS
++wire [3:0]   full = { tq[3] == { 1'b1, t_pg }, tq[2] == { 1'b1, t_pg }, tq[1] == { 1'b1, t_pg }, tq[0] == { 1'b1, t_pg } };
++always @(posedge clk) if(rst_n && s_v && ~ini) begin
++    if(hit != full || wpb[0] == wpb[1] || wpb[0] == wpb[2] || wpb[0] == wpb[3] || wpb[1] == wpb[2] || wpb[1] == wpb[3] || wpb[2] == wpb[3]) begin
++        $display("ERROR: dcache set %h: ways %b hit, not %b; four bits %h %h %h %h", s_a[11:4], full, hit, wpb[3], wpb[2], wpb[1], wpb[0]); $fatal(1);
++    end
++end
++`endif
+ wire         s_go  = s_v && ~r_bad;
+ // (vga) ... or a load of the VGA window (physical A0000-BFFFF) that may not go yet: an older store has not reached
+ // the pipe. c3_dmem holds the loads whose linear address is in the window (always so with paging off); this catches
+@@ -462,11 +495,12 @@ wire [3:0]   e_unc_n  = ({ 2'b00, e_a[1:0] } + e_n + 4'd3) >> 2;     // dwords a
+ //==============================================================================================================
+ always @(*) begin
+     ra = e_st == E_INJ ? rp_a[11:4] : eng ? e_idx : addr[11:4];
++    fill = 1'b0;
+     twe = 1'b0; dwe = 1'b0; wway = 4'd0; wa = 8'd0; twd = 21'd0; wbe = 16'd0; wdl = 128'd0;
+     if(ini) begin twe = 1'b1; wway = 4'hF; wa = ini_i; end
+     else if(r_we) begin dwe = 1'b1; wway = r_way; wa = r_a[11:4]; wbe = r_be; wdl = r_ld; end
+     else if(e_st == E_FILL && eb_done) begin
+-        twe = 1'b1; dwe = 1'b1; wway = 4'd1 << rr; wa = e_idx; twd = { 1'b1, e_a[31:12] }; wbe = 16'hFFFF; wdl = bus_line;
++        fill = 1'b1; twe = 1'b1; dwe = 1'b1; wway = fway; wa = e_idx; twd = { 1'b1, e_a[31:12] }; wbe = 16'hFFFF; wdl = bus_line;
+     end
+     else if(sn_w) begin twe = 1'b1; wway = 4'hF; wa = sn_a[7:0]; end        // (the pipe is empty)
+     else if(e_st == E_STW && e_hit && wb_n <= 4'd6) begin
