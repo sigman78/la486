@@ -13,7 +13,7 @@ Numbers are measured with yosys 0.72 and nextpnr 0.11 at speed grade 6 unless th
 | 3. DOS from the SD card, USB keyboard | a real-mode game plays | done, 27 December 2026 |
 | 4. Sound over HDMI and on the jack | a protected-mode game plays with music | done, 27 December 2026: Doom |
 | 5. Mouse and gamepad | they work in DOS programs | done, 30 December 2026: over Bluetooth, in Volkov Commander and Golden Axe |
-| 6. Speed | 50 MHz | open; v0.5 runs at 45 MHz |
+| 6. Speed | 50 MHz | reached: v0.6 runs at 50 MHz |
 | 7. SVGA at 640x480 | a program that asks for VESA mode 101h shows its picture | done, 28 December 2026: Wing |
 | 8. Extras: floppy images, network | | open |
 
@@ -78,7 +78,8 @@ open486's PC remains the fallback if logic runs out.
 | Also without 2D accelerator, SVGA modes, CD menu, network and second USB port | 74,063 (89 %) | 118 | 40.7 to 44.9 MHz |
 | v0.2: with all board parts, sound and the fast serial port | 76,565 (91 %) | 164 | 44.8 MHz, runs on the board at 37.5 MHz |
 | v0.4: SVGA at 640x480 as well | 78,830 (94 %) | 169 | 41.1 MHz with `FAST=1 GOAL=40`, runs on the board at 37.5 MHz |
-| v0.5, the current design | 79,329 (94 %) | 170 | 46.3 MHz with `MHZ=45 FAST=1`, runs on the board at 45 MHz |
+| v0.5 | 79,329 (94 %) | 170 | 46.3 MHz, runs on the board at 45 MHz |
+| v0.6, the current design | 76,491 (91 %) | 170 | 51.8 MHz with `MHZ=50 FAST=1`, runs on the board at 50 MHz |
 
 The x87 costs 18k cells. Programs that need it, such as Quake, do not run. `patches/0001` makes the PC an honest 486SX: x87 instructions do
 nothing, probes find no x87, and with `CR0.EM` set they fault for an emulator.
@@ -112,33 +113,37 @@ from the network and disk images over WiFi:
 
 ## Speed
 
-| | open486 at 100 MHz | Here at 40 MHz, *estimate* | Measured on the board, 37.5 MHz |
-|---|---|---|---|
-| TOPBENCH | 471 | 190; upstream puts a fast 486DX2-66 at 173 | 175 |
-| 3DBench 1.0c | 95.6 | 38 | 35.1 |
-| Doom, full detail | 50.4 fps | 20 fps | 19.6 fps |
+| | open486 at 100 MHz | Here at 40 MHz, *estimate* | Measured on the board, 37.5 MHz | 50 MHz |
+|---|---|---|---|---|
+| TOPBENCH | 471 | 190; upstream puts a fast 486DX2-66 at 173 | 175 | 232 |
+| 3DBench 1.0c | 95.6 | 38 | 35.1 | 46.0 |
+| Doom, full detail | 50.4 fps | 20 fps | 19.6 fps | 25.6 fps |
 
 The left column is upstream's own; the estimate is scaled with the clock. Doom is the shareware version's
-`doom -timedemo demo3` with sound and the status bar, 2134 frames in 3815 ticks of 1/35 s.
-PC Player Benchmark (`pcpbench /vgamode /once`) gives 7.5 fps. SpeedSys 4.78 hangs at "Memory type", which has not been looked into. 3DBench 1.0 stops with "Packed file is
+`doom -timedemo demo3` with sound and the status bar, 2134 frames in 3815 ticks of 1/35 s (2916 at 50 MHz).
+PC Player Benchmark (`pcpbench /vgamode /once`) gives 7.5 fps. SpeedSys 4.78 hangs at "Memory type", and the game EWSNAKE hangs after its start, at 50 MHz as before; neither has been looked into. 3DBench 1.0 stops with "Packed file is
 corrupt", as such packed programs do in the lowest 64 KB of memory; with `loadfix` before its name the message is gone.
 
-At 45 MHz (`MHZ=45 FAST=1 synth/build.sh`): 41.7 fps in 3DBench 1.0c and 8.9 fps in the PC Player Benchmark, 19 % more. What made it possible, by the CPU's clock after routing:
+At 45 MHz (v0.5): 41.7 fps in 3DBench 1.0c and 8.9 fps in the PC Player Benchmark, 19 % more. At 50 MHz (v0.6, `MHZ=50 FAST=1 synth/build.sh`): 46.0 and 9.7 fps.
+What made it possible, by the CPU's clock after routing:
 
 | Step | CPU | Memory, needs 100 MHz |
 |---|---|---|
 | v0.4, four seeds | 37 to 41 MHz | 103 to 120 MHz |
 | Timing counts three times as much in the placer, and the CPU's 47 cache and microcode RAMs are in one row (`synth/floor.py`) | 45 to 47 | 86 to 106 |
 | `patches/0022` and `0023`, and the block RAM's delay for yosys (`synth/ram_delay.py`) | 43 to 47 | 98 to 115 |
-| The same, built for 45 MHz, twelve seeds: three are good enough, the best is | 46.3 | 103.7 |
+| The same, built for 45 MHz, twelve seeds: three are good enough, the best is v0.5 | 46.3 | 103.7 |
+| The choice of the next command in `line_port.sv` a clock ahead | 45 to 47 | 114 to 125 |
+| Fewer cells, 91 % of the chip: `patches/0024`, `0026`, `0027`, and yosys told to save area where there is time | 48 to 50 | 125 to 136 |
+| `patches/0025`, built for 50 MHz, four seeds: two are good enough, the best is v0.6 | 51.8 | 105.9 |
 
-v0.5 is that last one. Its margin is small, and it has not had a long trial on the board yet.
+The number of cells was the largest single cause: at 95 % the wires make long detours, and at 91 % every path gets shorter at once. So `patches/0027` halves the TLB (64 entries, a
+486 has 32) and the table of branch targets (128). That costs little: against v0.4
+the four programs gain 1 to 3 % less than the clock does, and part of that is the SDRAM, whose clock stays the same. The margin at 50 MHz is small, and it has not had a long trial
+on the board yet.
 
-The worst path is still the one from the level 1 cache's tags to the load data, and more than half of its time is wiring. Then come single long wires, and for the
-memory's clock the choice of the next command in `line_port.sv`. The next steps toward 50 MHz:
+The paths left near 20 ns are those to the load data and to the address unit's registers, by one or two long wires each. The next steps for more speed or more margin:
 
-- a register in the memory controller's path, or a fixed place for it: half of the seeds fail only there
-- registers in the slowest peripherals: clock chip, FM sound, DMA data
 - use the output registers of the cache RAMs, for one more pipeline step
 - make the CPU's memory unit smaller; it takes 19k of the CPU's 46k cells
 - hand a cache line over while its last words are still coming from the SDRAM, and keep a row open in each bank
@@ -147,7 +152,7 @@ memory's clock the choice of the next command in `line_port.sv`. The next steps 
 
 | Risk | What to do |
 |---|---|
-| The chip is 94 % full. At 91 % the usual tools needed from 20 minutes to more than an hour for routing, and some seeds never finished | `FAST=1` ([ecp5-fast-tools](https://github.com/sigman78/ecp5-fast-tools)): about 10 minutes for six seeds; add blocks only when others shrink; last resort is z486's smaller CPU |
+| The chip is 91 % full. There, the usual tools needed from 20 minutes to more than an hour for routing, and some seeds never finished | `FAST=1` ([ecp5-fast-tools](https://github.com/sigman78/ecp5-fast-tools)): about 10 minutes for six seeds; add blocks only when others shrink; last resort is z486's smaller CPU |
 | The clock stays below 40 MHz | still a playable 486; see [Speed](#speed) |
 | The CPU skips segment limit checks on data, as upstream documents | a few DOS extenders and Windows 95 may misbehave; upstream plans a fix |
 | Upstream moves fast | keep the changes few and separate in `patches/`, and merge often |
