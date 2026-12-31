@@ -1,12 +1,12 @@
 #!/bin/bash
-# The whole board in Verilator (sim/ulx3s_tb.sv). usage: [KEEP=1] ulx3s.sh build -> build/ulx3s/sim/obj
+# The whole board in Verilator (sim/ulx3s_tb.sv). usage: [KEEP=1] [PC_HZ=45000000] ulx3s.sh build -> build/ulx3s/sim/obj
 #                                                        ulx3s.sh NAME [plusargs]   -> build/ulx3s/sim/run_NAME: console.txt, sim.log, *.png
 set -e
 cd "$(dirname "$0")/.."; ROOT=$PWD; W=$ROOT/build/open486; O=$ROOT/build/ulx3s/sim; mkdir -p $O; R=$ROOT/build/ulx3s/rtl
 if [ "$1" = build ]; then
   [ -n "$KEEP" ] || synth/sources.sh
   verilator --binary -j 16 -Wno-fatal -Wno-lint -Wno-style -Wno-USEBEFOREDECL --timing --threads ${THREADS:-1} -O3 -CFLAGS -O2 --assert \
-    -I$R/cpu/core2 -I$R/cpu/core3 -I$R/fpu -I$R/fpu3 $(printf -- '+define+%s ' $(cat build/ulx3s/defines) RAM_COLLIDE) --top-module ulx3s_tb -Mdir $O/obj \
+    -I$R/cpu/core2 -I$R/cpu/core3 -I$R/fpu -I$R/fpu3 $(printf -- '+define+%s ' $(cat build/ulx3s/defines) RAM_COLLIDE) --top-module ulx3s_tb ${PC_HZ:+-GPC_HZ=$PC_HZ} -Mdir $O/obj \
     $(cat build/ulx3s/open486.f) rtl/pccfpga/*.sv rtl/pccfpga/board/*.sv rtl/mem/*.sv rtl/top/*.sv \
     $W/sim/common/sd_card_model.v $W/sim/common/spi_flash_model.v sim/clock_chip.sv sim/usb_device.sv sim/ecp5_cells.sv sim/dvi_monitor.sv sim/sdram_model.sv sim/ulx3s_tb.sv > $O/verilator.log 2>&1 || { grep -m20 -A3 '%Error' $O/verilator.log; exit 1; }
   echo "built $O/obj/Vulx3s_tb"; exit

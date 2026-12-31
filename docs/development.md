@@ -92,6 +92,9 @@ yosys and nextpnr of [ecp5-fast-tools](https://github.com/sigman78/ecp5-fast-too
 It races six seeds, which needs about 12 GB of memory (`SEEDS="1 2 3"` runs fewer), and stops as soon as one reaches the CPU's 37.5 MHz. `GOAL=40`
 asks for more, as for the release: 41.1 MHz, in 9 minutes.
 
+`MHZ=45 FAST=1 synth/build.sh` makes a PC of 45 MHz -> `build/ulx3s_45/ulx3s_pc.bit`, with little margin ([how](plan.md#speed)). It routes all its seeds to the end, and only one in
+four is good enough: `SEEDS=10` is, more than 12 GB of memory are needed for five at once. `PC_HZ=45000000 sim/ulx3s.sh build` makes the simulated board like that.
+
 ## Make an SD card
 
 From `FD13LITE.img` of [FreeDOS 1.3 LiteUSB](https://www.freedos.org/download/), FreeDOS game packages and the DOS extenders that 32-bit

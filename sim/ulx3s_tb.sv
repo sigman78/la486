@@ -19,7 +19,7 @@
 //   +hz70         switch 1 is on: 70 Hz modes as a VGA sends them
 //   +every=N      a picture every N ms; one more at the end, and one when the format changes
 `timescale 1ns/1ps
-module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
+module ulx3s_tb #(parameter int SOFT_RST_BITS = 12, parameter int unsigned PC_HZ = 37_500_000) ();
     logic clk_25mhz = 1'b0;
     always #20 clk_25mhz = !clk_25mhz;
 
@@ -44,7 +44,7 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
     logic        flash_csn, flash_mosi, flash_miso, flash_wpn, flash_holdn;
     tri1         gpdi_sda, gpdi_scl;
 
-    ulx3s_pc #(.SOFT_RST_BITS(SOFT_RST_BITS)) board (.*);
+    ulx3s_pc #(.SOFT_RST_BITS(SOFT_RST_BITS), .PC_HZ(PC_HZ)) board (.*);
     clock_chip clock_chip (.scl(gpdi_scl), .sda(gpdi_sda));
     // a chip in quad mode: bit 6 of its status is always set
     spi_flash_model #(.STATUS(8'h40)) flash (.cs_n(flash_csn), .sck(board.flash_clock.USRMCLKI), .mosi(flash_mosi), .miso(flash_miso));

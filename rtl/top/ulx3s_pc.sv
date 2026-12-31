@@ -17,9 +17,7 @@
 module ulx3s_pc #(
     parameter              ROM_INIT      = "rom.hex",
     parameter              CFG_INIT      = "cfg.hex",
-    parameter int unsigned PC_HZ         = 37_500_000,
-    parameter int unsigned PLL_SECOND    = 6,          // the PC's PLL, see pll_core: 25 MHz * 4 * SECOND / OUTPUT
-    parameter int unsigned PLL_OUTPUT    = 16,
+    parameter int unsigned PC_HZ         = 37_500_000, // or 45_000_000
     parameter int unsigned SOFT_RST_BITS = 22          // the PC's own reset lasts 2^this clocks: a monitor loses the picture
 ) (
     input  logic        clk_25mhz,
@@ -83,10 +81,13 @@ module ulx3s_pc #(
     pll_sys memory_pll (
         .clk_25mhz, .clk_sys(clk_mem), .clk_shift(clk_shift_25), .clk_pix(clk_pix_25), .clk_sdram, .locked(mem_locked)
     );
-    pll_core #(.REFERENCE(1), .FEEDBACK(4), .SECOND(PLL_SECOND), .OUTPUT(PLL_OUTPUT)) pc_pll (
+    // the PC's: 25 MHz / REFERENCE * FEEDBACK * SECOND / OUTPUT, the oscillator (before OUTPUT) at 600 or 675 MHz
+    localparam bit          PC_45         = PC_HZ == 45_000_000;
+    localparam int unsigned PLL_REFERENCE = PC_45 ? 2 : 1, PLL_FEEDBACK = PC_45 ? 6 : 4, PLL_SECOND = PC_45 ? 9 : 6, PLL_OUTPUT = PC_45 ? 15 : 16;
+    pll_core #(.REFERENCE(PLL_REFERENCE), .FEEDBACK(PLL_FEEDBACK), .SECOND(PLL_SECOND), .OUTPUT(PLL_OUTPUT)) pc_pll (
         .clk_25mhz, .clk, .locked(pc_locked)
     );
-    if (PC_HZ != 100_000_000 / PLL_OUTPUT * PLL_SECOND) begin : g_check_clock
+    if (PC_HZ != 25_000_000 / PLL_REFERENCE * PLL_FEEDBACK * PLL_SECOND / PLL_OUTPUT) begin : g_check_clock
         $error("ulx3s_pc: PC_HZ is not what the PLL makes");
     end
     video_clocks pixel_clocks (
