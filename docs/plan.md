@@ -13,7 +13,7 @@ Numbers are measured with yosys 0.72 and nextpnr 0.11 at speed grade 6 unless th
 | 3. DOS from the SD card, USB keyboard | a real-mode game plays | done, 27 December 2026 |
 | 4. Sound over HDMI and on the jack | a protected-mode game plays with music | done, 27 December 2026: Doom |
 | 5. Mouse and gamepad | they work in DOS programs | done, 30 December 2026: over Bluetooth, in Volkov Commander and Golden Axe |
-| 6. Speed | 50 MHz | open, the PC runs at 37.5 MHz |
+| 6. Speed | 50 MHz | open; v0.4 runs at 37.5 MHz, a test bitstream at 45 MHz since 31 December 2026 |
 | 7. SVGA at 640x480 | a program that asks for VESA mode 101h shows its picture | done, 28 December 2026: Wing |
 | 8. Extras: floppy images, network | | open |
 
@@ -36,6 +36,20 @@ Numbers are measured with yosys 0.72 and nextpnr 0.11 at speed grade 6 unless th
    pairing over the board's own serial cable.
 5. **Prehistorik 2:** the line of text that scrolls sideways in its intro jiggles back and forth on the board. The cause is not known. The game moves it
    with the VGA's pixel panning, once per frame, and every eight pixels by one character in the text memory.
+6. **Network over WiFi** (an idea, nothing built): the ESP32-C6, beside Bluetooth, does all of it. DOS only gets a small driver.
+   - *In DOS* a resident packet driver, a program of our own with the usual interface at a software interrupt. mTCP and other programs with a stack of their
+     own then work as they are; they believe in an Ethernet card. No NE2000 in the FPGA (about 700 LUTs and 8 block RAMs saved).
+   - *In between* the line of `BLE_PORT`, with frames beside the reports. It has 1 Mbit/s, about 100 KB/s; faster is possible. Long frames go in short
+     pieces, so that mouse and gamepad do not wait. Its text channel has only 7 bits, so the frames need a kind of report of their own.
+   - *In the C6* a small network of its own with DOS as the only other member: it gives DOS its address (DHCP), answers for names (DNS), and passes on
+     what goes outside under its own WiFi address (NAT). Not tried: NAT from such a line to WiFi, and WiFi and Bluetooth at once under load.
+   - *HTTPS* ends in the C6: DOS asks for a page by plain HTTP, the C6 fetches it with TLS (mbedTLS and the root certificates of ESP-IDF). As it answers for the
+     names, it knows which server is meant. A wrong certificate has to be an error page, never a silent pass.
+   - *Later, perhaps:* TCP itself in the C6, for programs of our own (open, read, write, close), as FujiNet does for 8-bit computers. Less work for the CPU,
+     but no existing DOS program knows it.
+   - *TLS in DOS itself* is possible (curl, Links), and mostly multiplies long numbers. This CPU does 32 x 32 bits in about 6 clocks, a real 486 in 13 to 42, so
+     good code could get below a second for a connection (*estimate*).
+   - *First step:* WiFi and Bluetooth in one firmware, without the FPGA, and how mouse and gamepad feel under load.
 
 ## Decisions
 
@@ -105,10 +119,25 @@ from the network and disk images over WiFi:
 
 The left column is upstream's own; the estimate is scaled with the clock. Doom is the shareware version's
 `doom -timedemo demo3` with sound and the status bar, 2134 frames in 3815 ticks of 1/35 s.
-PC Player Benchmark (`pcpbench /vgamode /once`) gives 7.5 fps. SpeedSys 4.78 hangs at "Memory type", and 3DBench 1.0 stops with "Packed file is corrupt"; neither has been looked into.
+PC Player Benchmark (`pcpbench /vgamode /once`) gives 7.5 fps. SpeedSys 4.78 hangs at "Memory type", which has not been looked into. 3DBench 1.0 stops with "Packed file is
+corrupt", as such packed programs do in the lowest 64 KB of memory; with `loadfix` before its name the message is gone.
 
-The worst paths start at the output of a level 1 cache RAM, and more than half of their time is wiring. The first steps toward 50 MHz:
+At 45 MHz (`MHZ=45 FAST=1 synth/build.sh`): 41.7 fps in 3DBench 1.0c and 8.9 fps in the PC Player Benchmark, 19 % more. What made it possible, by the CPU's clock after routing:
 
+| Step | CPU | Memory, needs 100 MHz |
+|---|---|---|
+| v0.4, four seeds | 37 to 41 MHz | 103 to 120 MHz |
+| Timing counts three times as much in the placer, and the CPU's 47 cache and microcode RAMs are in one row (`synth/floor.py`) | 45 to 47 | 86 to 106 |
+| `patches/0022` and `0023`, and the block RAM's delay for yosys (`synth/ram_delay.py`) | 43 to 47 | 98 to 115 |
+| The same, built for 45 MHz, twelve seeds: three are good enough, the best is | 46.3 | 103.7 |
+
+The margin is small: before a release it needs a long trial on the board, and better more of it.
+
+The worst path is still the one from the level 1 cache's tags to the load data, and more than half of its time is wiring. Then come single long wires, and for the
+memory's clock the choice of the next command in `line_port.sv`. The next steps toward 50 MHz:
+
+- a register in the memory controller's path, or a fixed place for it: half of the seeds fail only there
+- registers in the slowest peripherals: clock chip, FM sound, DMA data
 - use the output registers of the cache RAMs, for one more pipeline step
 - make the CPU's memory unit smaller; it takes 19k of the CPU's 46k cells
 - hand a cache line over while its last words are still coming from the SDRAM, and keep a row open in each bank
