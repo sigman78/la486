@@ -16,7 +16,7 @@ A 486-class DOS PC for the [ULX3S](https://github.com/emard/ulx3s) board (Lattic
 | Video | VGA over HDMI, at 60 Hz or with the original timing; SVGA at 640x480 with 256 or 65,536 colours |
 | Sound | Sound Blaster 16, OPL3 and PC speaker, over HDMI and on the headphone jack |
 | Disk | microSD card |
-| Input | USB keyboard, which can play the mouse as well; Bluetooth keyboard and mouse with an ESP32-C6 added; or typing over the serial cable |
+| Input | USB keyboard, which can play the mouse as well; Bluetooth keyboard, mouse and gamepad with an ESP32-C6 added; or typing over the serial cable |
 | Comforts | starts by itself from the board's flash, keeps its settings, date and time; files and screenshots over the USB cable |
 
 It boots FreeDOS from the card and runs DOS games, protected-mode ones such as Doom included, demos such as Second Reality, and Turbo Pascal.
@@ -49,6 +49,14 @@ openFPGALoader -b ulx3s la486-ulx3s-85f.bit
 
 At the prompt, type `freedoom`, `kilo`, `bird` or `tetris`.
 
+## Bluetooth
+
+An ESP32-C6 plugged into the header J2 adds a Bluetooth LE keyboard, mouse and gamepad. DOS and its games see a PS/2 keyboard, a PS/2 mouse and a joystick, so they need nothing
+extra; for games without a joystick the gamepad can be keys. `ble` in DOS opens a menu to pair devices. The
+[guide](docs/guide.md#bluetooth-keyboard-mouse-and-gamepad) says how to set it up; the C6's firmware is in the release.
+
+## Build
+
 To build the bitstream yourself, see [docs/development.md](docs/development.md#build); with the optional faster tools it takes about ten minutes on a PC with 16 cores.
 
 ## Benchmarks
@@ -66,7 +74,7 @@ Measured on the board, with the CPU at 37.5 MHz. In TOPBENCH's own database that
 
 - [docs/guide.md](docs/guide.md): copy files, take screenshots, start without a computer, Setup and clock, the keyboard as a mouse, Bluetooth, EMS
 - [docs/plan.md](docs/plan.md): status, design decisions with measurements, next steps
-- [docs/bluetooth.md](docs/bluetooth.md): Bluetooth keyboards and mice through an ESP32-C6: wiring, pairing, how it works
+- [docs/bluetooth.md](docs/bluetooth.md): Bluetooth keyboards, mice and gamepads through an ESP32-C6: wiring, pairing, how it works
 - [docs/development.md](docs/development.md): build from source, make an SD card, source layout, simulation, tests, board diagnostics
 
 ## License

@@ -62,6 +62,7 @@ sim/ulx3s.sh screen +ms=140 +see_from=74                 # the BIOS screen -> bu
 printf '175 00 4c\n' > del.txt                           # Del on a USB keyboard: ms to wait, modifiers, HID key
 sim/ulx3s.sh usb +ms=260 +see_from=225 +usb_keys=del.txt # opens Setup; +ble_keys= the same over Bluetooth
 sim/ble_board.sh                                         # BLE.COM on the board, with a model of the ESP32-C6
+sim/pad_board.sh                                         # a Bluetooth gamepad at the game port
 sim/ulx3s.sh tone +ms=135 +see_from=78 +hdmi +tone       # a 1 kHz tone over HDMI -> sound.raw
 ```
 
@@ -102,7 +103,7 @@ tools/make_card.py FD13LITE.img card.img game.zip dos32a.zip csdpmi7b.zip emu387
 sudo tools/write_card.sh card.img /dev/sdX              # ERASES the card, after a backup of its first 520 MB
 ```
 
-`tools/release.sh FD13LITE.img BITSTREAM.bit` makes the files of a release, with free software only.
+`tools/release.sh FD13LITE.img BITSTREAM.bit firmware/ble/build` makes the files of a release, with free software only; the last argument is the ESP32-C6 firmware's build folder.
 
 ## Test the board
 

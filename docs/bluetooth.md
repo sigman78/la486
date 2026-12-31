@@ -1,7 +1,7 @@
 # Bluetooth keyboard, mouse and gamepad
 
-A design, for the most part built: the firmware (`firmware/ble/`), `tools/ble.py`, `BLE.COM`, and the FPGA's side for keyboard, mouse and commands. Still to do: F8h (commands over the
-board's serial cable) and the gamepad. Numbers marked *estimate* are not measured.
+It works on the board: the firmware (`firmware/ble/`), `tools/ble.py`, `BLE.COM`, and the FPGA's side for keyboard, mouse, gamepad and commands. Still to do: F8h (commands over the
+board's serial cable), so `tools/ble.py` needs the C6's own USB port for now. Numbers marked *estimate* are not measured.
 
 An ESP32-C6 on the ULX3S's header receives Bluetooth LE keyboards, mice and gamepads. The PC sees its usual PS/2 keyboard, PS/2 mouse and
 game port, so everything works without a driver: Setup, DOS, and games that take the hardware for themselves.
@@ -54,6 +54,18 @@ at the end of J2 with 5V and 27**, nine pins in one row.
 - The ULX3S can be switched off while its 5 V stays on, and with it the C6. The C6 therefore drives its line with the lowest strength.
 - GPIO0 and 1 have no other task here. The C6 reads 4, 5, 8, 9 and 15 at its start; 8 is the board's light and 9 the BOOT button. J2's pins 18 to 27 are shared with nothing.
 
+## The firmware on the C6
+
+Connect the C6's own USB port to the computer. `la486-ble-esp32c6.zip` of the release has the firmware; [esptool](https://github.com/espressif/esptool) writes it:
+
+```bash
+unzip la486-ble-esp32c6.zip && cd la486-ble-esp32c6
+python -m esptool --chip esp32c6 -p /dev/ttyACM0 write-flash @flash_args
+tools/ble.py --port /dev/ttyACM0 pair keyboard          # from this repository; the keyboard in pairing mode
+```
+
+A newer firmware goes over an older one the same way, and the pairings stay. To build it, take ESP-IDF v6.0.3: `cd firmware/ble && idf.py build flash`.
+
 ## The line between the C6 and the FPGA
 
 1 Mbit/s, 8N1: 48 clocks a bit of the FPGA's USB clock, exactly. Bit 7 tells the two kinds of traffic apart.
@@ -62,10 +74,10 @@ at the end of J2 with 5V and 27**, nine pins in one row.
 
 | First byte | Report | Bytes that follow, before the sum |
 |---|---|---|
-| 80h | sign of life, every 100 ms | what is connected: bit 0 keyboard, bit 1 mouse, bit 2 gamepad |
+| 80h | sign of life, every 100 ms | what is connected: bit 0 keyboard, bit 1 mouse, bit 2 joystick |
 | 81h | keyboard | modifiers, four keys (HID codes, 0 for none) |
 | 82h | mouse | buttons, X, Y (signed) |
-| 83h | gamepad | left right up down A B X Y / L R Select Start (2 bytes), X, Y of the left stick, X, Y of the right stick |
+| 83h | joystick | left right up down A B X Y / L R Select Start (2 bytes), X, Y, then X, Y of the right stick, which the FPGA passes over |
 
 The last byte makes the sum of the whole report 0. The FPGA drops a report with a wrong sum, and an unfinished one after 1 ms of silence.
 
@@ -78,6 +90,25 @@ Everything else is text, commands.
 **Lost bytes and lost links.** The C6 repeats the keyboard's and the gamepad's state with every sign of life, so a dropped report is made good within 100 ms.
 The FPGA's keyboard logic takes a repeated report for no change, and the repeat of a held key goes on. When a device's bit goes away, or no sign of life
 comes for 350 ms, the FPGA lets go of all its keys and buttons, as it does for a USB device that is unplugged.
+
+## The gamepad
+
+A joystick of the time had two axes and two to four buttons. The C6 decides what a gamepad becomes (`main/pad.c`), so another mapping needs new firmware only.
+
+| On the gamepad | Joystick | Keys |
+|---|---|---|
+| cross, left stick | the joystick | arrows |
+| A, B, X, Y | buttons 1 to 4 | Ctrl, Alt, Space, Shift |
+| L, R | Page Up, Page Down | the same |
+| Start | Enter | the same |
+| Select | Esc, when it is let go | the same |
+
+- **Start with Select held** changes from one to the other until the next start, `PAD KEYS` and `PAD JOYSTICK` for good. As keys the PC sees no joystick.
+- **The right stick and the triggers** do nothing. As a second joystick the right stick would only be in the way of games that look for a second player.
+- **Corners:** games ask for the joystick's corners when they calibrate. A stick moves in a circle and never gets there, so the C6 stretches the circle to a square.
+  The cross and the stick then reach the same ends, and one calibration is good for both.
+- **The keys are part of the keyboard's report,** also Enter and Esc of the joystick, so the PC has a keyboard as soon as a gamepad is there. A USB keyboard on US2 goes
+  first here as well: beside it the joystick works, the gamepad's keys do not.
 
 ## Commands
 
@@ -93,6 +124,7 @@ new firmware only.
 | `PAIR KEYBOARD`, `MOUSE` or `PAD` | waits up to 60 seconds for one of that kind in pairing mode and takes the one with the strongest signal |
 | `FORGET 2`, `FORGET ALL` | removes a paired device |
 | `SPEED [1-7]` | shows or sets the mouse's speed; stays in the C6's flash |
+| `PAD [JOYSTICK or KEYS]` | shows or sets what a gamepad is for the PC; stays in the C6's flash |
 | `WATCH` | shows every report as text, to test a device |
 | `STOP` | ends `SCAN`, `PAIR` or `WATCH` |
 
@@ -159,7 +191,7 @@ for any device, held for 5 seconds it forgets all of them. Neither way can show 
 ## BLE.COM
 
 `dos/ble.S`, for everything after the first keyboard. `BLE` alone opens a menu: the paired devices, asked for once a second, and keys to add one (`SCAN`, then `PAIR` with its letter),
-to remove one and to change the mouse's speed. It shows the receiver's lines as they are and looks only at how they start. With its output in a file `BLE` sends `LIST` instead.
+to remove one, to change the mouse's speed and to make the gamepad a joystick or keys (`G`; with an older firmware in the C6 it is not there). It shows the receiver's lines as they are and looks only at how they start. With its output in a file `BLE` sends `LIST` instead.
 `BLE PAIR MOUSE` sends the rest of its command line. Esc or Ctrl-C sends `STOP`, `BLE /?` shows the commands. Like `tools/ble.py` it starts with an empty line and waits for the receiver's name, so what is left of an earlier answer is not taken for the new one. The exit code
 is 0 after a full stop and 1 after `!`, silence or a missing receiver.
 
@@ -172,16 +204,18 @@ These are laid out like 208h and 209h. An older bitstream reads FFh at 20Dh, and
 
 ## In the FPGA
 
-Two patches for open486, with a define `BLE_PORT`: `patches/0019` for the line, keyboard, mouse and lights, `patches/0020` for the two ports with their buffer. Still to do: F8h, the
-gamepad.
+Three patches for open486, with a define `BLE_PORT`: `patches/0019` for the line, keyboard, mouse and lights, `patches/0020` for the two ports with their buffer, `patches/0021` for the
+gamepad. Still to do: F8h.
 
 - **`ble_port.v`:** the receiver and sender of the line, the reports' sum and signs of life.
 - **`ble_text.v`:** the two ports and the buffer, on the PC's clock.
 - **`usb_ports.v`:** its outputs already are what `usb_keyboard.v`, `usb_mouse.v` and the game port need. The reports of the C6 join there. **USB goes first:** a
-  keyboard on US2 has the keyboard for as long as it is plugged in, so there is always a way in with a cable; the same for a mouse and a gamepad.
+  keyboard on US2 has the keyboard for as long as it is plugged in, so there is always a way in with a cable; the same for a mouse. Two gamepads act as one.
 - **`host_port.v`:** F8h and the way back.
-- **`gameport.v`:** axes with 8 bits instead of left, centre, right. The time of an axis is 24 to 1124 µs. The gamepad's cross moves it to the ends.
-  A gamepad has the two modes of open486: a joystick, or keys (Select + Start changes over).
+- **`gameport.v`:** axes with 8 bits instead of left, centre, right. The time of an axis is 24 to 1124 µs. A cross moves it to the ends.
+  open486's own two modes of a gamepad stay for one on USB; the C6 never sends what would switch them.
+  **Readings are 4.7 µs apart at least** while there is a joystick. Games time an axis by counting readings, and many stop at a fixed number: Golden Axe takes 255. An AT needed
+  more than a millisecond for them, this PC 124 µs (measured), so a stick at rest was all the way right and down.
 
 Cost, *estimate*: 350 to 500 cells and one block RAM. Free are 4,800 cells and 39 block RAMs. If the chip gets too full, the USB host is the reserve:
 950 cells.
@@ -197,19 +231,25 @@ Cost, *estimate*: 350 to 500 cells and one block RAM. Free are 4,800 cells and 3
   give up. The firmware announces a window of 10 ms and starts 2.5 ms into it, by two hooks into the closed library (`--wrap`). They depend on the library's version: with
   another ESP-IDF than 6.0.3 look for `NOT SET` in the log (`tools/ble.py -v`).
 - **Pairing:** the C6 says that it has a display and does not insist on a code. So only a keyboard that insists on a code asks for one.
+- **Coming back:** some devices (an 8BitDo gamepad) ask for the encryption themselves, a tenth of a second after the connection, and NimBLE starts it then. Started by the firmware
+  as well, it was started twice: the connection broke with error 0x3D or stayed deaf for 40 seconds. So a gamepad gets 0.7 seconds to ask; other devices are encrypted at
+  once. If the setup fails after that, the next attempt does it the other way.
+- **Setting up a device** has a task of its own, so commands are answered while a device takes its time. It is given up after 10 seconds, a new device after 20.
 - **Report formats:** a parser for the device's report map (`main/hid_map.c`) finds the fields: keys, buttons, X and Y of any size, sticks and cross.
+- **Gamepad:** `main/pad.c`, see above.
 - **Mouse:** movement times the speed, sent in steps of at most 127, the remainder kept.
 - **Connections:** the C6 asks for 11 to 15 ms between reports; the device may choose another time (a keyboard took 30 ms). Paired devices that are away are looked for all the time; they announce themselves
   when they are used. What a device offers is kept until the C6 restarts, so the key that wakes a keyboard arrives.
-- **Pairings and speed** are in its flash; room for eight devices (the default is three).
+- **Pairings, speed and the gamepad's mode** are in its flash; room for eight devices (the default is three).
 
 ## Tests
 
-- **`firmware/ble/test/run.sh`:** the parser with typical report maps and with damaged ones, and `tools/ble.py` against a model of the C6, straight and through a model of
+- **`firmware/ble/test/run.sh`:** the parser with typical report maps and with damaged ones, what a gamepad becomes, and `tools/ble.py` against a model of the C6, straight and through a model of
   the FPGA with debug output in between. A few seconds, on the computer.
-- **`sim/ble.sh`:** `ble_port.v` and `ble_text.v` alone. Reports in the middle of texts, wrong sums, missing bytes, signs of life that stop: at the end no key is held.
+- **`sim/ble.sh`:** `ble_port.v`, `ble_text.v` and the game port alone. Reports in the middle of texts, wrong sums, missing bytes, signs of life that stop: at the end no key is held.
 - **`sim/dos_ble.sh`:** `BLE.COM` in an emulated PC: the menu key by key, slow answers, Esc, Ctrl-C, leftovers, silence, no receiver, no ports. A second.
 - **`sim/ble_board.sh`:** `BLE.COM` on the whole simulated board, with a model of the C6.
+- **`sim/pad_board.sh`:** a program on the whole simulated board times the joystick's axes and reads its buttons.
 - **`sim/ulx3s.sh` with a model of the C6:** a key opens Setup; a line after F8h reaches the model and the answer comes back; nothing of it is typed; the same through
   20Ch from a small test program.
 - **On the board:** typing, a mouse in `vc`, a game with a gamepad; each device switched off with a key held; both power-on orders; the C6 unplugged.
@@ -231,12 +271,12 @@ Step 1 comes first because it settles the largest risk, whether the devices at h
   Classic. It stays in reset.
 - **A serial line, not USB.** The C6's USB port is a serial and JTAG port only; it cannot be a keyboard on US2.
 - **Reports, not PS/2 bytes.** The first plan had the ESP32 send the bytes of a PS/2 keyboard. With reports the FPGA knows what is held and can let go of it, and it
-  has the translation, the key repeat and the gamepad's modes already.
+  has the translation and the key repeat already.
 - **Commands as text.** The binary protocol of [hidwarp](https://github.com/sigman78/hidwarp) needs COBS and a CRC on both ends. Text is easy in assembly, and a terminal
   is enough to try it.
 - **NimBLE, not Bluepad32.** Bluepad32 supports the C6 and knows many gamepads, but it is built on BTstack, whose license excludes commercial use.
 
 ## Open
 
-- Which gamepad (Bluetooth LE), and whether its right stick should be joystick B.
+- Other keys for a game of its own: a command that a batch file gives before it starts the game.
 - Whether mice with their own formats, such as Logitech's, work without extras.

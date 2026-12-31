@@ -1,10 +1,10 @@
 #!/bin/bash
 # The files of a release -> build/release: the bitstream, an SD card image with free software only, the sources of what is on the card,
-# the licenses, the checksums. Nothing is published here.
-#   usage: release.sh FD13LITE.img [BITSTREAM.bit]      (dos/build.sh first)
+# the firmware of the ESP32-C6, the licenses, the checksums. Nothing is published here.
+#   usage: release.sh FD13LITE.img [BITSTREAM.bit [FIRMWARE_BUILD_FOLDER]]      (dos/build.sh first; with the firmware IDF_PATH has to be set, for its licenses)
 # Packages come from FreeDOS's repository and must have the checksums below: a changed one has to be looked at first.
 set -e
-IMG=$(realpath "$1"); BIT=${2:+$(realpath "$2")}; cd "$(dirname "$0")/.."; ROOT=$PWD; O=$ROOT/build/release; C=$ROOT/build/packages; mkdir -p $C
+IMG=$(realpath "$1"); BIT=${2:+$(realpath "$2")}; FW=${3:+$(realpath "$3")}; cd "$(dirname "$0")/.."; ROOT=$PWD; O=$ROOT/build/release; C=$ROOT/build/packages; mkdir -p $C
 URL=https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/repositories
 # on the card
 ON='ace5462192e2ad47a52bb118a73fdef6914043aa3c9f6cb322334d96715d77a0 1.3/base/himemx.zip
@@ -61,6 +61,14 @@ open(f'{out}/licenses/packages.txt', 'w').write('What is on the SD card image be
     'This product uses DOS/32 Advanced DOS Extender technology.\n\n' + '\n'.join(sorted(lines)) + '\n')
 P
 mkdir $O/licenses/{la486,open486,pccfpga}; cp LICENSE $O/licenses/la486/; cp -r build/open486/{LICENSE,NOTICE,LICENSES} $O/licenses/open486/; cp rtl/pccfpga/LICENSE $O/licenses/pccfpga/
+if [ -n "$FW" ]; then
+  F=$O/la486-ble-esp32c6; mkdir -p $F/{bootloader,partition_table} $O/licenses/esp-idf
+  cp $FW/la486-ble.bin $FW/flash_args $F/; cp $FW/bootloader/bootloader.bin $F/bootloader/; cp $FW/partition_table/partition-table.bin $F/partition_table/
+  : "${IDF_PATH:?release.sh: IDF_PATH is not set}"; I=$O/licenses/esp-idf; c=$IDF_PATH/components
+  cp $IDF_PATH/LICENSE $IDF_PATH/docs/en/COPYRIGHT.rst $I/; cp $c/bt/host/nimble/nimble/LICENSE $I/NimBLE-LICENSE; cp $c/bt/host/nimble/nimble/NOTICE $I/NimBLE-NOTICE
+  cp $c/freertos/FreeRTOS-Kernel/LICENSE.md $I/FreeRTOS-LICENSE.md; cp $c/mbedtls/mbedtls/LICENSE $I/MbedTLS-LICENSE; cp $c/esp_phy/lib/LICENSE $I/esp_phy-LICENSE; cp $c/esp_coex/lib/LICENSE $I/esp_coex-LICENSE
+  (cd $O; zip -q9r la486-ble-esp32c6.zip la486-ble-esp32c6); rm -r $F
+fi
 cd $O; mkdir la486-sdcard-sources; cp $P $B la486-sdcard-sources/; zip -q0r la486-sdcard-sources.zip la486-sdcard-sources; rm -r la486-sdcard-sources
 zip -qr licenses.zip licenses; zip -q9 la486-sdcard.img.zip la486-sdcard.img
 [ -z "$BIT" ] || cp "$BIT" la486-ulx3s-85f.bit

@@ -12,7 +12,7 @@ Numbers are measured with yosys 0.72 and nextpnr 0.11 at speed grade 6 unless th
 | 2. First light | the BIOS screen is on the monitor | done, 26 December 2026 |
 | 3. DOS from the SD card, USB keyboard | a real-mode game plays | done, 27 December 2026 |
 | 4. Sound over HDMI and on the jack | a protected-mode game plays with music | done, 27 December 2026: Doom |
-| 5. Mouse | it moves in a DOS program | done, 30 December 2026: over Bluetooth, in Volkov Commander |
+| 5. Mouse and gamepad | they work in DOS programs | done, 30 December 2026: over Bluetooth, in Volkov Commander and Golden Axe |
 | 6. Speed | 50 MHz | open, the PC runs at 37.5 MHz |
 | 7. SVGA at 640x480 | a program that asks for VESA mode 101h shows its picture | done, 28 December 2026: Wing |
 | 8. Extras: floppy images, network | | open |
@@ -32,8 +32,10 @@ Numbers are measured with yosys 0.72 and nextpnr 0.11 at speed grade 6 unless th
    `sim/shot.sh`). Still to check is the clock with the board unplugged: the battery in the test board seems to be empty.
    The flash logic took a set quad-enable bit, usual on the ULX3S's chips, for a failed write; and the BIOS never looked for saved settings, because
    the bitstream's own settings block looked like a running PC's.
-4. **Bluetooth:** keyboard and mouse work through an ESP32-C6 on the header J2, with `BLE.COM` to pair and list devices, see [bluetooth.md](bluetooth.md). Still to do are the
-   gamepad and pairing over the board's own serial cable.
+4. **Bluetooth:** keyboard, mouse and gamepad work through an ESP32-C6 on the header J2, with `BLE.COM` to pair and list devices, see [bluetooth.md](bluetooth.md). Still to do is
+   pairing over the board's own serial cable.
+5. **Prehistorik 2:** the line of text that scrolls sideways in its intro jiggles back and forth on the board. The cause is not known. The game moves it
+   with the VGA's pixel panning, once per frame, and every eight pixels by one character in the text memory.
 
 ## Decisions
 
