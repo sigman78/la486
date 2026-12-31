@@ -79,6 +79,19 @@ START_FILES = [('Games', [
     ('speedsys', r'BENCH\SPEEDSYS', 'SPEEDSYS.EXE'), ('stbench', r'BENCH\STBENCH', 'STBNCH21.EXE')])]
 
 
+# Expanded memory only while it is wanted: with Jemm loaded DOS runs in virtual 8086 mode, which not all programs take. Without I= it finds
+# no place for its page frame, and programs then write over the BIOS's data.
+EMS = r"""@echo off
+if "%1"=="off" goto off
+if "%1"=="OFF" goto off
+JEMM386 LOAD I=D000-DFFF
+goto end
+:off
+JEMM386 UNLOAD
+:end
+"""
+
+
 def start_files(there):
     """NAME.BAT -> text, for the programs that there(path) knows; HELLO.BAT lists them at the start."""
     out, hello = {}, '@echo off\necho.\n'
@@ -92,6 +105,9 @@ def start_files(there):
         if title == 'Tools' and there(r'FREEDOS\BIN\CTMOUSE.EXE') and there(r'FREEDOS\BIN\KEYMOUSE.COM'):
             out['MOUSE.BAT'] = '@echo off\nKEYMOUSE %1 %2\nCTMOUSE /3\n'  # F11 or F12, and a speed; /3: three buttons
             names.append('mouse')
+        if title == 'Tools' and there(r'FREEDOS\BIN\JEMM386.EXE'):
+            out['EMS.BAT'] = EMS
+            names.append('ems')
         if names:
             hello += f'echo {title + ":" if title else "":14}{"  ".join(names)}\n'
     out['HELLO.BAT'] = hello + 'echo.\n'

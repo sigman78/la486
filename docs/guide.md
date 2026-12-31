@@ -87,11 +87,17 @@ without a joystick hold Select and press Start: now it is **keys**. The same aga
 
 ## Expanded memory (EMS)
 
-Programs that ask for it need Jemm from FreeDOS, which is not on the card image. Jemm has to be told where its page frame goes:
+Some older games and demos ask for it. It comes from FreeDOS's Jemm, and only while you want it:
 
 ```
-JEMM386 LOAD I=D000-DFFF
+ems             on
+ems off         off again
 ```
 
-Without that it only warns, and the program then loads its data over the BIOS's. Second Reality by Future Crew plays from start to end this
-way, with "SoundBlaster (mono)".
+While it is on, DOS runs in the CPU's virtual 8086 mode. Programs that switch to protected mode by themselves may refuse to start then; `ems off` helps.
+
+The card image of a release has no Jemm. A card made with `tools/make_card.py` from FreeDOS's full image has it, and the command `ems`. By hand it is
+`JEMM386 LOAD I=D000-DFFF`. The `I=` is needed: without it Jemm finds no place for its page frame and only warns, and the program then loads its data
+over the BIOS's.
+
+Second Reality by Future Crew plays from start to end this way, with "SoundBlaster (mono)".
