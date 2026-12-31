@@ -282,7 +282,7 @@ def main():
 
     ours = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'build', 'dos')
     for n, where in (('RECV.COM', []), ('NOVESA.COM', ['FREEDOS', 'BIN']), ('USBLOG.COM', ['FREEDOS', 'BIN']),
-                     ('KEYMOUSE.COM', ['FREEDOS', 'BIN']), ('SHOT.COM', ['FREEDOS', 'BIN'])):
+                     ('KEYMOUSE.COM', ['FREEDOS', 'BIN']), ('SHOT.COM', ['FREEDOS', 'BIN']), ('BLE.COM', ['FREEDOS', 'BIN'])):
         if os.path.exists(os.path.join(ours, n)):
             put(tree, [*where, n], File(open(os.path.join(ours, n), 'rb').read()))
         else:

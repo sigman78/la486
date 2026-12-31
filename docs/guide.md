@@ -57,6 +57,23 @@ without a number it is 4.
 All other keys keep working. Protected-mode games such as Wing take the keyboard for themselves: press Scroll Lock when the game is running, and again to
 play on with the keys. Such a game gets every key as well, also while the mouse is on.
 
+## Bluetooth keyboard and mouse
+
+With an ESP32-C6 on the header J2 ([wiring](bluetooth.md#wiring)) and a bitstream that has the Bluetooth receiver. `ble` in DOS opens a menu: `A` adds a
+device, `Del` removes one, `+` and `-` change the mouse's speed, Esc ends it. The same with commands:
+
+| Command | What it does |
+|---|---|
+| `ble list` | the paired devices, and whether they are connected |
+| `ble scan` | what is in pairing mode nearby, with letters |
+| `ble pair mouse` | waits for a mouse in pairing mode and pairs it; also `keyboard`, `pad`, or a letter from `ble scan` |
+| `ble forget 2` | removes a paired device; `ble forget all` removes all of them |
+| `ble speed 3` | the mouse's speed, 1 to 7; 4 is its own. It is kept |
+
+Esc ends a command that waits. The first keyboard is paired from a computer, with [`tools/ble.py`](bluetooth.md#pairing-the-first-keyboard).
+
+A program that needs a mouse also needs a mouse driver: type `ctmouse /3` once after each start. A keyboard on US2 goes before the Bluetooth one.
+
 ## Expanded memory (EMS)
 
 Programs that ask for it need Jemm from FreeDOS, which is not on the card image. Jemm has to be told where its page frame goes:

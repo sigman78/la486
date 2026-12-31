@@ -16,7 +16,7 @@ A 486-class DOS PC for the [ULX3S](https://github.com/emard/ulx3s) board (Lattic
 | Video | VGA over HDMI, at 60 Hz or with the original timing; SVGA at 640x480 with 256 or 65,536 colours |
 | Sound | Sound Blaster 16, OPL3 and PC speaker, over HDMI and on the headphone jack |
 | Disk | microSD card |
-| Input | USB keyboard, which can play the mouse as well, or typing over the serial cable |
+| Input | USB keyboard, which can play the mouse as well; Bluetooth keyboard and mouse with an ESP32-C6 added; or typing over the serial cable |
 | Comforts | starts by itself from the board's flash, keeps its settings, date and time; files and screenshots over the USB cable |
 
 It boots FreeDOS from the card and runs DOS games, protected-mode ones such as Doom included, demos such as Second Reality, and Turbo Pascal.
@@ -64,8 +64,9 @@ Measured on the board, with the CPU at 37.5 MHz. In TOPBENCH's own database that
 
 ## Documentation
 
-- [docs/guide.md](docs/guide.md): copy files, take screenshots, start without a computer, Setup and clock, the keyboard as a mouse, EMS
+- [docs/guide.md](docs/guide.md): copy files, take screenshots, start without a computer, Setup and clock, the keyboard as a mouse, Bluetooth, EMS
 - [docs/plan.md](docs/plan.md): status, design decisions with measurements, next steps
+- [docs/bluetooth.md](docs/bluetooth.md): Bluetooth keyboards and mice through an ESP32-C6: wiring, pairing, how it works
 - [docs/development.md](docs/development.md): build from source, make an SD card, source layout, simulation, tests, board diagnostics
 
 ## License

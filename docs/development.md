@@ -26,6 +26,8 @@ commit per patch; `scripts/open486.sh save` writes commits made there back to `p
 ```bash
 sim/unit.sh             # the SDRAM adapter, random traffic
 sim/usb.sh              # the USB host against model keyboards and mice
+sim/ble.sh              # the Bluetooth receiver's line against a model of the ESP32-C6
+sim/dos_ble.sh          # BLE.COM in an emulated PC (needs uv as well)
 sim/usb_test.sh         # the USB recorder
 sim/hdmi.sh             # picture and sound over HDMI, decoded by a model monitor
 sim/dos_send.sh         # tools/send.py and its DOS half in an emulated PC (needs uv, for the CPU emulator unicorn);
@@ -58,7 +60,8 @@ with what the PC sent.
 sim/ulx3s.sh build
 sim/ulx3s.sh screen +ms=140 +see_from=74                 # the BIOS screen -> build/ulx3s/sim/run_screen/at_140.png
 printf '175 00 4c\n' > del.txt                           # Del on a USB keyboard: ms to wait, modifiers, HID key
-sim/ulx3s.sh usb +ms=260 +see_from=225 +usb_keys=del.txt # opens Setup
+sim/ulx3s.sh usb +ms=260 +see_from=225 +usb_keys=del.txt # opens Setup; +ble_keys= the same over Bluetooth
+sim/ble_board.sh                                         # BLE.COM on the board, with a model of the ESP32-C6
 sim/ulx3s.sh tone +ms=135 +see_from=78 +hdmi +tone       # a 1 kHz tone over HDMI -> sound.raw
 ```
 
