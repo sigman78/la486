@@ -1,0 +1,295 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SiGMan <476989+sigman78@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 18:29:05 -0800
+Subject: [PATCH] BLE_PORT: text between a program and the receiver, ports 20Ch
+ and 20Dh
+
+Commands to the ESP32-C6 and its answers share the line with the keyboard's and the mouse's reports. ble_text.v has a FIFO of
+2048 bytes for the answers.
+
+Test: la486's sim/ble.sh (part 4)
+---
+ hw/rtl/cpu/core/cpu_io.v |  5 +--
+ hw/rtl/pc_soc.f          |  1 +
+ hw/rtl/port/ble_port.v   | 23 +++++++++++--
+ hw/rtl/port/ble_text.v   | 73 ++++++++++++++++++++++++++++++++++++++++
+ hw/rtl/port/usb_ports.v  |  7 +++-
+ hw/rtl/top/pc_soc.v      | 23 +++++++++++--
+ 6 files changed, 123 insertions(+), 9 deletions(-)
+ create mode 100644 hw/rtl/port/ble_text.v
+
+diff --git a/hw/rtl/cpu/core/cpu_io.v b/hw/rtl/cpu/core/cpu_io.v
+index 5831258..56507ec 100644
+--- a/hw/rtl/cpu/core/cpu_io.v
++++ b/hw/rtl/cpu/core/cpu_io.v
+@@ -38,10 +38,11 @@ function oob_f(input [15:0] a, input [1:0] b);
+     (a == 16'h0070 && b == 2'b00) || (a >= 16'h0074 && a < 16'h0080) ||
+     (a == 16'h00A0 && b == 2'b00) || (a >= 16'h00A4 && a < 16'h00C0) ||
+     (a >= 16'h00E0 && a < 16'h00E8) || (a == 16'h00EC) || (a >= 16'h00F4 && a < 16'h01CC) ||
+-    (a >= 16'h01D4 && a < 16'h01F0) || (a >= 16'h01F8 && a < 16'h0200) || (a >= 16'h020C && a < 16'h0220) || (a >= 16'h0230 && a < 16'h02A0) || (a >= 16'h02C0 && a < 16'h0300) ||
++    (a >= 16'h01D4 && a < 16'h01F0) || (a >= 16'h01F8 && a < 16'h0200) || (a >= 16'h0210 && a < 16'h0220) || (a >= 16'h0230 && a < 16'h02A0) || (a >= 16'h02C0 && a < 16'h0300) ||
+     (a >= 16'h0320 && a < 16'h0330) || (a >= 16'h0334 && a < 16'h0388) ||
+     (a >= 16'h038C && a < 16'h03B0) ||     // (0x38A / 0x38B, OPL3 bank 2, reach the bus)
+-    // (0x200-0x20B: the game port 0x201, the USB diagnostics 0x204-0x207 - gameport.v - and host_port.v's 0x208 / 0x209 reach the bus)
++    // (0x200-0x20F: the game port 0x201, the USB diagnostics 0x204-0x207 - gameport.v -, host_port.v's 0x208-0x20B and
++    // ble_text.v's 0x20C / 0x20D reach the bus)
+     (a >= 16'h03E0 && a < 16'h03F0) || (a >= 16'h03F8 && a < 16'h0400) || (a >= 16'h0404 && a < 16'h8888) ||
+     (a >= 16'h88A0);                    // (0x8888-0x889F: console, exit, settings flash, the disk size port, the CD port)
+ endfunction
+diff --git a/hw/rtl/pc_soc.f b/hw/rtl/pc_soc.f
+index 162e611..e39b728 100644
+--- a/hw/rtl/pc_soc.f
++++ b/hw/rtl/pc_soc.f
+@@ -95,6 +95,7 @@ hw/rtl/port/usb_mouse.v
+ hw/rtl/port/usb_ports.v
+ hw/rtl/port/gameport.v
+ hw/rtl/port/ble_port.v
++hw/rtl/port/ble_text.v
+ hw/rtl/port/usbh_line.v
+ hw/rtl/port/usbh_xact.v
+ hw/rtl/port/usbh_enum.v
+diff --git a/hw/rtl/port/ble_port.v b/hw/rtl/port/ble_port.v
+index 1a9c6ab..001e79e 100644
+--- a/hw/rtl/port/ble_port.v
++++ b/hw/rtl/port/ble_port.v
+@@ -8,8 +8,9 @@
+ //               82h buttons, X, Y, sum            signed movement
+ //               83h six bytes, sum                gamepad: passed over so far
+ //               The last byte makes the sum of the whole report 0. A wrong sum, or 1 ms of silence inside of a report: dropped.
+-//               Bytes below 80h between the reports are text, not used so far
++//               Bytes below 80h between the reports are text for a program: ble_text.v
+ //   from here   80h + { scroll, caps, num }: the keyboard's lights, on a change and after every sign of life
++//               Bytes below 80h: a program's commands (ble_text.v)
+ //
+ // No sign of life for 350 ms: nothing is connected any more. usb_ports then lets go of what was held.
+ module ble_port #(
+@@ -25,7 +26,15 @@ module ble_port #(
+     output              k_rep,          // a keyboard report: the k_* fields are valid while it is 1
+     output      [7:0]   k_mod, k_1, k_2, k_3, k_4,
+     output              m_rep,          // a mouse report
+-    output      [7:0]   m_btn, m_dx, m_dy
++    output      [7:0]   m_btn, m_dx, m_dy,
++
++    // text, both ways a byte and a wire that changes with each: slow enough for any other clock domain
++    output              there,          // signs of life arrive
++    output reg  [6:0]   text,
++    output reg          text_tgl = 1'b0,
++    input       [6:0]   cmd,
++    input               cmd_tgl,
++    output reg          cmd_ack = 1'b0  // follows cmd_tgl when the byte is on its way: the next one may come
+ );
+ 
+ localparam [5:0] BIT = CLK_MS / 1000;
+@@ -79,6 +88,8 @@ always @(posedge usbclk) begin
+         end else if (b[7:2] == 6'b100000) begin
+             kind <= b[1:0]; sum <= b;
+             case (b[1:0]) 2'd0: left <= 3'd2; 2'd1: left <= 3'd6; 2'd2: left <= 3'd4; default: left <= 3'd7; endcase
++        end else if (!b[7]) begin
++            text <= b[6:0]; text_tgl <= ~text_tgl;
+         end
+     end else if (quiet == CLK_MS) left <= 3'd0;
+ end
+@@ -92,6 +103,7 @@ assign m_rep = rep_q[1];
+ reg [8:0]  ms;                          // since the last sign of life
+ reg [15:0] ms_c;
+ wire       tick = ms_c == CLK_MS - 1;
++assign     there = ms != 9'd350;
+ always @(posedge usbclk) begin
+     ms_c <= tick ? 16'd0 : ms_c + 16'd1;
+     if (alive) ms <= 9'd0;
+@@ -102,22 +114,27 @@ always @(posedge usbclk) begin
+     if (!usbrst_n) begin ms <= 9'd350; ms_c <= 16'd0; end
+ end
+ 
+-// ---------------------------------------------------------------- the lights
++// ---------------------------------------------------------------- bytes out: the lights go first
+ reg  [2:0] leds_q;
+ reg        want;
+ reg  [8:0] tx_s;                        // { data, start }; ones come after it
+ reg  [3:0] tx_n;
+ reg  [5:0] tx_c;
++reg  [1:0] cmd_s;
+ always @(posedge usbclk) begin
+     leds_q <= leds;
++    cmd_s  <= { cmd_s[0], cmd_tgl };
+     if (!usbrst_n) begin
+         tx <= 1'b1; tx_n <= 4'd0; tx_c <= 6'd0; want <= 1'b0; tx_s <= 9'h1FF;
++        cmd_ack <= cmd_s[1];
+     end else begin
+         if (tx_c != 6'd0) tx_c <= tx_c - 6'd1;
+         else if (tx_n != 4'd0) begin
+             tx <= tx_s[0]; tx_s <= { 1'b1, tx_s[8:1] }; tx_n <= tx_n - 4'd1; tx_c <= BIT - 6'd1;
+         end else if (want) begin
+             tx_s <= { 5'b10000, leds_q, 1'b0 }; tx_n <= 4'd11; want <= 1'b0;    // start, 8 data, 2 stop
++        end else if (cmd_s[1] != cmd_ack) begin
++            tx_s <= { 1'b0, cmd, 1'b0 }; tx_n <= 4'd11; cmd_ack <= cmd_s[1];
+         end
+         if (alive || leds != leds_q) want <= 1'b1;
+     end
+diff --git a/hw/rtl/port/ble_text.v b/hw/rtl/port/ble_text.v
+new file mode 100644
+index 0000000..8f77398
+--- /dev/null
++++ b/hw/rtl/port/ble_text.v
+@@ -0,0 +1,73 @@
++// Copyright 2026 SiGMan - Apache License 2.0 (see LICENSE)
++//
++// Text between a program and the Bluetooth receiver at the other end of ble_port.v's line (define BLE_PORT): commands to it, answers
++// from it. The keyboard's and the mouse's reports on the same line never come by here.
++//
++//   20Ch read   the next byte of the answer (7 bits); it leaves the FIFO (2048 bytes). Nothing there: any value
++//   20Ch write  a byte to the receiver (7 bits). Only while bit 3 below is 0, else it is lost
++//   20Dh read   { 0110, still sending, overflow, signs of life arrive, a byte is there }. A 16-bit read of 20Ch gives both, the state
++//               from before the byte was taken, as at host_port.v's 208h
++//   20Dh write  anything: empties the FIFO, clears the overflow
++//
++// A reset of the PC empties the FIFO; the receiver does not notice it.
++module ble_text (
++    input               clk,
++    input               rst_n,
++
++    input       [15:0]  io_address,
++    input       [3:0]   io_byteenable,
++    input               io_read,
++    input               io_write,
++    input       [31:0]  io_writedata,
++    output              sel,
++    output reg          io_readdatavalid,
++    output reg  [31:0]  io_readdata,
++
++    // ble_port.v, on its own clock: a byte and a wire that changes with each. The next one is 10 us away
++    input               there,
++    input       [6:0]   text,
++    input               text_tgl,
++    output reg  [6:0]   cmd,
++    output reg          cmd_tgl = 1'b0,         // not reset: a change would be a byte
++    input               cmd_ack
++);
++
++assign sel = io_address == 16'h020C;
++wire   rd_data = io_read  && sel && io_byteenable[0];
++wire   wr_data = io_write && sel && io_byteenable[0];
++wire   wr_ctl  = io_write && sel && io_byteenable[1];
++
++reg  [2:0]  text_s;
++reg  [1:0]  ack_s, there_s;
++always @(posedge clk) begin
++    text_s  <= { text_s[1:0], text_tgl };
++    ack_s   <= { ack_s[0], cmd_ack };
++    there_s <= { there_s[0], there };
++end
++wire        got     = text_s[2] != text_s[1];
++wire        sending = cmd_tgl != ack_s[1];
++
++(* ram_style = "block" *) reg [6:0] fifo [0:2047];
++reg  [11:0] wp, rp, wp_seen;                    // wp_seen: what the RAM's output can show already
++reg  [6:0]  head;
++reg         overflow;
++wire        ready = wp_seen != rp;
++wire        full  = wp[11] != rp[11] && wp[10:0] == rp[10:0];
++wire        put   = got && !full;
++always @(posedge clk) begin
++    if (put) fifo[wp[10:0]] <= text;
++    head <= fifo[rp[10:0]];
++    wp_seen <= wp;
++    if (put) wp <= wp + 12'd1;
++    if (got && full) overflow <= 1'b1;
++    if (rd_data && ready) rp <= rp + 12'd1;
++    if (!rst_n || wr_ctl) begin wp <= 12'd0; rp <= 12'd0; wp_seen <= 12'd0; overflow <= 1'b0; end
++end
++
++always @(posedge clk) begin
++    if (wr_data && !sending && rst_n) begin cmd <= io_writedata[6:0]; cmd_tgl <= ~cmd_tgl; end
++    io_readdatavalid <= io_read && sel && rst_n;
++    io_readdata      <= { 16'hFFFF, 4'b0110, sending, overflow, there_s[1], ready, 1'b0, head };
++end
++
++endmodule
+diff --git a/hw/rtl/port/usb_ports.v b/hw/rtl/port/usb_ports.v
+index dbb7dd3..e9c277b 100644
+--- a/hw/rtl/port/usb_ports.v
++++ b/hw/rtl/port/usb_ports.v
+@@ -23,6 +23,10 @@ module usb_ports #(
+ `ifdef BLE_PORT
+     input               ble_rx,         // any clock domain
+     output              ble_tx,
++    output              ble_there, ble_text_tgl, ble_cmd_ack,       // its text: ble_text.v
++    output      [6:0]   ble_text,
++    input       [6:0]   ble_cmd,
++    input               ble_cmd_tgl,
+ `endif
+     input       [2:0]   leds,           // any clock domain (synchronised here): the 8042's LED command {caps, num, scroll}
+ 
+@@ -84,7 +88,8 @@ wire       ble_k, ble_m;
+ ble_port #(.CLK_MS(CLK_MS)) ble (
+     .usbclk(usbclk), .usbrst_n(usbrst_n), .rx(ble_rx), .tx(ble_tx), .leds(led_s2), .on(ble_on),
+     .k_rep(ble_k), .k_mod(mod2), .k_1(a2), .k_2(b2), .k_3(c2), .k_4(d2),
+-    .m_rep(ble_m), .m_btn(mb2), .m_dx(mx2), .m_dy(my2)
++    .m_rep(ble_m), .m_btn(mb2), .m_dx(mx2), .m_dy(my2),
++    .there(ble_there), .text(ble_text), .text_tgl(ble_text_tgl), .cmd(ble_cmd), .cmd_tgl(ble_cmd_tgl), .cmd_ack(ble_cmd_ack)
+ );
+ assign typ2 = ble_on[0] ? 2'd1 : ble_on[1] ? 2'd2 : 2'd0;   // (for the diagnostics)
+ `else
+diff --git a/hw/rtl/top/pc_soc.v b/hw/rtl/top/pc_soc.v
+index 2beb83c..49ea167 100644
+--- a/hw/rtl/top/pc_soc.v
++++ b/hw/rtl/top/pc_soc.v
+@@ -1226,7 +1226,8 @@ wire sel_sb;                                    // 0x220-0x22F: Sound Blaster 16
+ wire sel_blt;                                   // 0x2A0-0x2BF: 2D blitter (blt2d.v)
+ wire sel_gp;                                    // 0x201: game port (gameport.v: a USB gamepad on either port); 0x204-0x207 USB diagnostics
+ wire sel_host;                                  // 0x208/0x209: the serial port to the computer (host_port.v, define HOST_PORT)
+-wire sel_local   = !sel_vga && !sel_pc && !sel_hdd && !sel_ide3f6 && !sel_asvga && !sel_net && !sel_sb && !sel_blt && !sel_gp && !sel_fdc && !sel_host;  // console, exit, all-ones default
++wire sel_ble;                                   // 0x20C/0x20D: text to and from a Bluetooth receiver (ble_text.v, define BLE_PORT)
++wire sel_local   = !sel_vga && !sel_pc && !sel_hdd && !sel_ide3f6 && !sel_asvga && !sel_net && !sel_sb && !sel_blt && !sel_gp && !sel_fdc && !sel_host && !sel_ble;  // console, exit, all-ones default
+ 
+ wire        vio_waitrequest, vio_readdatavalid;
+ wire [31:0] vio_readdata;
+@@ -1260,6 +1261,8 @@ wire        nio_readdatavalid, sio_readdatavalid, gio_readdatavalid;
+ wire [31:0] nio_readdata, sio_readdata, gio_readdata;
+ wire        fio_waitrequest, fio_readdatavalid, xio_readdatavalid;
+ wire [31:0] xio_readdata;
++wire        tio_readdatavalid;
++wire [31:0] tio_readdata;
+ wire [31:0] fio_readdata;
+ `ifdef CORE3
+ assign      sel_blt = 1'b0;                     // (core 3: the blitter is on clk_cpu, its ports never come here)
+@@ -1274,11 +1277,12 @@ wire [31:0] bio_rd_s  = bio_readdata;
+ wire [15:0] nv_rdata;
+ wire [31:0] hdcfg_rd;                           // ide_sd's ports: all ones unless 0x8890-0x889C was read
+ assign io_readdatavalid = vio_readdatavalid | pio_readdatavalid | hio_readdatavalid | h3f6_readdatavalid |
+-                          dio_readdatavalid | local_readdatavalid | nio_readdatavalid | sio_readdatavalid | bio_rdv_s | gio_readdatavalid | fio_readdatavalid | xio_readdatavalid;
++                          dio_readdatavalid | local_readdatavalid | nio_readdatavalid | sio_readdatavalid | bio_rdv_s | gio_readdatavalid | fio_readdatavalid | xio_readdatavalid | tio_readdatavalid;
+ assign io_readdata      = nio_readdatavalid  ? nio_readdata  :
+                           sio_readdatavalid  ? sio_readdata  :
+                           gio_readdatavalid  ? gio_readdata  :
+                           xio_readdatavalid  ? xio_readdata  :
++                          tio_readdatavalid  ? tio_readdata  :
+                           vio_readdatavalid  ? vio_rd        :
+                           pio_readdatavalid  ? pio_readdata  :
+                           hio_readdatavalid  ? hio_readdata  :
+@@ -1458,11 +1462,24 @@ wire [7:0]  usb2_dbg_wd; wire [13:0] usb2_dbg_pc; wire usb2_dbg_conn, usb2_coner
+ wire        pad_kbmode;                         // usb_keyboard -> gameport: the pad is in keyboard mode
+ wire        uk_rep, uk_on, um_rep, um_on;
+ wire [7:0]  uk_mod, uk_1, uk_2, uk_3, uk_4, um_btn, um_dx, um_dy;
++`ifdef BLE_PORT
++wire        bt_there, bt_text_tgl, bt_cmd_tgl, bt_cmd_ack;
++wire [6:0]  bt_text, bt_cmd;
++ble_text btext (
++    .clk(clk), .rst_n(rst_n),
++    .io_address(io_address), .io_byteenable(io_byteenable), .io_read(io_read), .io_write(io_write), .io_writedata(io_writedata),
++    .sel(sel_ble), .io_readdatavalid(tio_readdatavalid), .io_readdata(tio_readdata),
++    .there(bt_there), .text(bt_text), .text_tgl(bt_text_tgl), .cmd(bt_cmd), .cmd_tgl(bt_cmd_tgl), .cmd_ack(bt_cmd_ack)
++);
++`else
++assign sel_ble = 1'b0, tio_readdatavalid = 1'b0, tio_readdata = 32'd0;
++`endif
+ usb_ports #(.CLK_MS(USB_CLK_MS)) uports (
+     .usbclk(usb_clk), .usbrst_n(usb_rst_n),
+     .usb1_dp(usb_dp), .usb1_dm(usb_dm), .usb2_dp(usb2_dp), .usb2_dm(usb2_dm),
+ `ifdef BLE_PORT
+-    .ble_rx(ble_rx), .ble_tx(ble_tx),
++    .ble_rx(ble_rx), .ble_tx(ble_tx), .ble_there(bt_there),
++    .ble_text(bt_text), .ble_text_tgl(bt_text_tgl), .ble_cmd(bt_cmd), .ble_cmd_tgl(bt_cmd_tgl), .ble_cmd_ack(bt_cmd_ack),
+ `endif
+     .leds(kbd_leds),
+     .typ1(usb_dev_type), .typ2(usb2_dev_type), .conerr1(), .conerr2(usb2_conerr),

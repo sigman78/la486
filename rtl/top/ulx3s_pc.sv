@@ -3,6 +3,7 @@
 //   Picture    the HDMI connector
 //   Keyboard   a USB keyboard on US2, through an OTG adapter; and the serial port of the USB cable (US1), 115200 baud:
 //              every byte is a scan code (set 2)
+//              Or over Bluetooth, with an ESP32-C6 in the header J2 (docs/bluetooth.md)
 //   Disk       the SD card, 4 bits wide. The ESP32 sits on the same pins, so it is held in reset
 //   BIOS       in block RAM. Its settings are kept in the board's flash, in the blocks F90000h and FD0000h; it can reach
 //              nothing else there (flash_nv.v)
@@ -55,7 +56,11 @@ module ulx3s_pc #(
     output logic        flash_wpn,
     output logic        flash_holdn,
     inout  wire         gpdi_sda,
-    inout  wire         gpdi_scl
+    inout  wire         gpdi_scl,
+    input  logic        gp26,                          // J2, both rows alike: from a Bluetooth receiver. High without one
+    input  logic        gn26,
+    output logic        gp25,                          // to it
+    output logic        gn25
 );
     assign wifi_en        = 1'b0;                      // the ESP32 in reset: its pins let the SD card's go
     assign wifi_gpio0     = 1'b1;                      // or the ESP32 takes the board over
@@ -63,6 +68,7 @@ module ulx3s_pc #(
     assign usb_fpga_pu_dn = 1'b0;
     assign flash_wpn      = 1'b1;
     assign flash_holdn    = 1'b1;
+    assign gn25           = gp25;
 
     logic flash_clk, scl_low, sda_low;
     USRMCLK flash_clock (.USRMCLKI(flash_clk), .USRMCLKTS(1'b0));
@@ -147,6 +153,7 @@ module ulx3s_pc #(
         .vga_clock_select(clock_select), .vga_60hz(!sw[0]),
         .clk_svga(clk_pix), .rst_svga_n(!rst_pix), .svga_clock_select(),          // (SVGA_640: 640x480 only, 25 MHz)
         .usb_clk(clk_usb), .usb_rst_n(!rst_usb), .usb_dp(usb_fpga_bd_dp), .usb_dm(usb_fpga_bd_dn), .usb_dev_type(), .usb2_dp(), .usb2_dm(), .usb2_dev_type(),
+        .ble_rx(gp26 & gn26), .ble_tx(gp25),
         .eth_tx_clk(clk), .eth_tx_en(), .eth_txd(), .eth_rx_clk(clk), .eth_rx_dv(1'b0), .eth_rx_er(1'b0), .eth_rxd(4'd0),
         .audio_l(), .audio_r(), .audio_pcm_l(card_l), .audio_pcm_r(card_r), .pc_speaker(speaker), .sb_test_tone(down[1]), .sb_led_active(), .sb_led_signal(),
         .disk_rd(), .disk_wr(), .text_mode, .sd_clk, .sd_cmd, .sd_dat(sd_d),

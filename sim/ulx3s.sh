@@ -11,8 +11,8 @@ if [ "$1" = build ]; then
     $W/sim/common/sd_card_model.v $W/sim/common/spi_flash_model.v sim/clock_chip.sv sim/usb_device.sv sim/ecp5_cells.sv sim/dvi_monitor.sv sim/sdram_model.sv sim/ulx3s_tb.sv > $O/verilator.log 2>&1 || { grep -m20 -A3 '%Error' $O/verilator.log; exit 1; }
   echo "built $O/obj/Vulx3s_tb"; exit
 fi
-N=$1; shift; D=$O/run_$N; rm -rf $D; mkdir -p $D; cp build/ulx3s/{rom,cfg}.hex $D/; for a in "$@"; do case $a in +keys=*) cp "${a#+keys=}" $D/keys.txt;; +usb_keys=*) cp "${a#+usb_keys=}" $D/usb_keys.txt;; +sd_bin=*) cp "${a#+sd_bin=}" $D/disk.img;; esac; done
-cd $D; s=$SECONDS; A=(); for a in "$@"; do case $a in +keys=*) A+=(+keys=keys.txt);; +usb_keys=*) A+=(+usb_keys=usb_keys.txt);; +sd_bin=*) A+=(+sd_bin=disk.img);; *) A+=("$a");; esac; done
+N=$1; shift; D=$O/run_$N; rm -rf $D; mkdir -p $D; cp build/ulx3s/{rom,cfg}.hex $D/; for a in "$@"; do case $a in +keys=*) cp "${a#+keys=}" $D/keys.txt;; +usb_keys=*) cp "${a#+usb_keys=}" $D/usb_keys.txt;; +ble_keys=*) cp "${a#+ble_keys=}" $D/ble_keys.txt;; +sd_bin=*) cp "${a#+sd_bin=}" $D/disk.img;; esac; done
+cd $D; s=$SECONDS; A=(); for a in "$@"; do case $a in +keys=*) A+=(+keys=keys.txt);; +usb_keys=*) A+=(+usb_keys=usb_keys.txt);; +ble_keys=*) A+=(+ble_keys=ble_keys.txt);; +sd_bin=*) A+=(+sd_bin=disk.img);; *) A+=("$a");; esac; done
 $O/obj/Vulx3s_tb "${A[@]}" > sim.log 2>&1 || true
 for f in *.ppm; do [ -f "$f" ] && python3 -Ic "import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])" "$f" "${f%.ppm}.png" && rm "$f"; done
 echo "$N ($((SECONDS - s)) s)"; grep -a '^\[tb\]\|^\[dvi\]' sim.log; grep -qa 'RESULT: PASS' sim.log

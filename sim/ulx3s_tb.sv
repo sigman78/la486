@@ -5,6 +5,8 @@
 //   +see_from=N   the monitor is switched on at N ms (default 0; it costs speed)
 //   +keys=FILE    lines "<ms to wait> <byte, hex>": sent over the serial port
 //   +usb_keys=FILE  a keyboard on US2 (sim/usb_device.sv). Lines "<ms to wait> <modifiers> <HID key>", hex: pressed for 12 ms
+//   +ble_keys=FILE  the same over Bluetooth: an ESP32-C6 in J2 (only its line, docs/bluetooth.md)
+//   +ble_text     the C6 answers commands: LIST with two devices, WATCH with lines until STOP; after three of them it presses Esc (sim/tests/ble.S)
 //   +sd_bin=FILE  a card with that content in the SD slot; without it the slot is empty
 //   +want=TEXT    the serial port has to say that
 //   +reset_at=N   FIRE1 is pressed at N ms, for half a millisecond
@@ -95,6 +97,50 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
         end
     end
     always @(board.pc.usb_dev_type) $display("[usb] %0.3f ms: device type %0d", $realtime / 1.0e6, board.pc.usb_dev_type);
+
+    // ---- an ESP32-C6 in J2 -------------------------------------------------------------------------------
+    logic  gp26 = 1'b1, gn26 = 1'b1, gp25, gn25, ble_there = 1'b0;
+    logic  [7:0] ble_mods = 0, ble_key = 0;
+    int    ble_file, ble_wait, ble_sent = 0;
+    string ble_name;
+    semaphore ble_line = new(1);
+    task automatic ble_put(logic [7:0] b); gp26 = 1'b0; #1000; for (int i = 0; i < 8; i++) begin gp26 = b[i]; #1000; end gp26 = 1'b1; #1000; endtask
+    task automatic ble_keyboard();
+        ble_line.get(); ble_put(8'h81); ble_put(ble_mods); ble_put(ble_key); ble_put(0); ble_put(0); ble_put(0); ble_put(-(8'h81 + ble_mods + ble_key)); ble_line.put();
+    endtask
+    initial forever begin
+        #100.0e6; if (ble_there) begin ble_line.get(); ble_put(8'h80); ble_put(8'h01); ble_put(8'h7F); ble_line.put(); ble_keyboard(); end
+    end
+    initial if ($value$plusargs("ble_keys=%s", ble_name)) begin
+        ble_file = $fopen(ble_name, "r");
+        if (ble_file == 0) $fatal(1, "no %s", ble_name);
+        ble_there = 1'b1;
+        while ($fscanf(ble_file, "%d %h %h", ble_wait, ble_mods, ble_key) == 3) begin
+            #(ble_wait * 1.0e6) ble_keyboard(); ble_sent++;
+            #12.0e6 ble_mods = 0; ble_key = 0; ble_keyboard();
+        end
+        $display("[tb] Bluetooth: %0d keys sent", ble_sent);
+    end
+
+    // its answers
+    string ble_said = "", ble_got = ""; logic ble_watch = 1'b0; byte unsigned ble_in;
+    task automatic ble_say(string s); foreach (s[i]) begin ble_line.get(); ble_put(s[i]); ble_line.put(); end endtask
+    initial if ($test$plusargs("ble_text")) begin
+        ble_there = 1'b1;
+        forever begin
+            @(negedge gp25); #1500; for (int i = 0; i < 8; i++) begin ble_in[i] = gp25; #1000; end
+            if (ble_in[7]) continue;                               // the keyboard's lights
+            if (ble_in >= 32) begin ble_said = {ble_said, string'(ble_in)}; continue; end
+            $display("[ble] %0.3f ms: '%s'", $realtime / 1.0e6, ble_said); ble_got = ble_said; ble_said = "";
+            fork case (ble_got)
+                "":      ble_say("la486 Bluetooth receiver, version 1\r\n.\r\n");
+                "LIST":  ble_say("1  mouse     away\r\n3  keyboard  connected\r\n.\r\n");
+                "watch": begin ble_watch = 1'b1; for (int i = 0; ble_watch; i++) begin ble_say("3 keyboard\r\n"); if (i == 2) begin ble_key = 8'h29; ble_keyboard(); #12.0e6 ble_key = 0; ble_keyboard(); end #2.0e6; end ble_say(".\r\n"); end
+                "STOP":  ble_watch = 1'b0;
+                default: ble_say("!What?\r\n");
+            endcase join_none
+        end
+    end
 
     // ---- the computer on the serial port ----------------------------------------------------------
     localparam real BIT = 1.0e9 / 115_200.0;
