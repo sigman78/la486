@@ -6,6 +6,7 @@
     tools/ble.py scan                 what is in pairing mode nearby, with letters;  tools/ble.py pair B  takes one of them
     tools/ble.py forget 2             or: forget all
     tools/ble.py speed 5              the mouse's speed, 1 to 7
+    tools/ble.py pad keys             the gamepad is keys for the PC; pad joystick: a joystick
     tools/ble.py watch                every report as it arrives; Ctrl-C ends, or --for SECONDS
     --port /dev/ttyACM0               straight to the C6's own USB port instead of the board's cable at US1
 
@@ -13,7 +14,7 @@ Over the board's cable a line for the C6 goes out as F8h, text, 00h, and the ans
 plain text; lines with # are its log (-v shows them). It is known by its USB ID, 303A:1001.
 An answer ends with a line "." or "!reason"; the exit code is 0 or 1. Standard library only.
 """
-import argparse, fcntl, os, select, sys, termios, time, tty
+import argparse, fcntl, os, select, signal, sys, termios, time, tty
 
 NAME = "la486 Bluetooth receiver"
 
@@ -127,6 +128,7 @@ def main():
     p.add_argument("--for", dest="seconds", type=float, help="send STOP after so many seconds")
     p.add_argument("-v", "--verbose", action="store_true", help="show the C6's log")
     args = p.parse_args()
+    signal.signal(signal.SIGTERM, signal.default_int_handler)      # ended from outside: STOP is sent as after Ctrl-C
     try:
         c6 = C6(args.port, args.direct or usb_id(args.port) == "303a:1001", args.verbose)
         c6.greet()

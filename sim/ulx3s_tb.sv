@@ -6,6 +6,7 @@
 //   +keys=FILE    lines "<ms to wait> <byte, hex>": sent over the serial port
 //   +usb_keys=FILE  a keyboard on US2 (sim/usb_device.sv). Lines "<ms to wait> <modifiers> <HID key>", hex: pressed for 12 ms
 //   +ble_keys=FILE  the same over Bluetooth: an ESP32-C6 in J2 (only its line, docs/bluetooth.md)
+//   +ble_pad      it has a gamepad, too (sim/tests/pad.S)
 //   +ble_text     the C6 answers commands: LIST with two devices, WATCH with lines until STOP; after three of them it presses Esc (sim/tests/ble.S)
 //   +sd_bin=FILE  a card with that content in the SD slot; without it the slot is empty
 //   +want=TEXT    the serial port has to say that
@@ -100,16 +101,16 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
 
     // ---- an ESP32-C6 in J2 -------------------------------------------------------------------------------
     logic  gp26 = 1'b1, gn26 = 1'b1, gp25, gn25, ble_there = 1'b0;
-    logic  [7:0] ble_mods = 0, ble_key = 0;
+    logic  [7:0] ble_mods = 0, ble_key = 0, ble_on = 8'h01;
     int    ble_file, ble_wait, ble_sent = 0;
-    string ble_name;
+    string ble_name; byte unsigned ble_in;
     semaphore ble_line = new(1);
     task automatic ble_put(logic [7:0] b); gp26 = 1'b0; #1000; for (int i = 0; i < 8; i++) begin gp26 = b[i]; #1000; end gp26 = 1'b1; #1000; endtask
     task automatic ble_keyboard();
         ble_line.get(); ble_put(8'h81); ble_put(ble_mods); ble_put(ble_key); ble_put(0); ble_put(0); ble_put(0); ble_put(-(8'h81 + ble_mods + ble_key)); ble_line.put();
     endtask
     initial forever begin
-        #100.0e6; if (ble_there) begin ble_line.get(); ble_put(8'h80); ble_put(8'h01); ble_put(8'h7F); ble_line.put(); ble_keyboard(); end
+        #100.0e6; if (ble_there) begin ble_line.get(); ble_put(8'h80); ble_put(ble_on); ble_put(-(8'h80 + ble_on)); ble_line.put(); ble_keyboard(); end
     end
     initial if ($value$plusargs("ble_keys=%s", ble_name)) begin
         ble_file = $fopen(ble_name, "r");
@@ -122,8 +123,16 @@ module ulx3s_tb #(parameter int SOFT_RST_BITS = 12) ();
         $display("[tb] Bluetooth: %0d keys sent", ble_sent);
     end
 
+    // its gamepad, once the program has sent a byte: two states, 20 ms each (sim/tests/pad.S)
+    task automatic ble_pad(logic [7:0] a, logic [7:0] x, logic [7:0] y); ble_line.get(); ble_put(8'h83); ble_put(a); ble_put(0); ble_put(x); ble_put(y); ble_put(8'h80); ble_put(8'h80); ble_put(-(8'h83 + a + x + y)); ble_line.put(); endtask
+    initial if ($test$plusargs("ble_pad")) begin
+        ble_there = 1'b1; do begin @(negedge gp25); #1500; for (int i = 0; i < 8; i++) begin ble_in[i] = gp25; #1000; end end while (ble_in != "g");
+        $display("[ble] %0.3f ms: a gamepad", $realtime / 1.0e6); ble_on = 8'h05;
+        forever begin ble_pad(8'h0A, 8'h40, 8'hC0); #20.0e6; ble_pad(8'h64, 8'h80, 8'h80); #20.0e6; end
+    end
+
     // its answers
-    string ble_said = "", ble_got = ""; logic ble_watch = 1'b0; byte unsigned ble_in;
+    string ble_said = "", ble_got = ""; logic ble_watch = 1'b0;
     task automatic ble_say(string s); foreach (s[i]) begin ble_line.get(); ble_put(s[i]); ble_line.put(); end endtask
     initial if ($test$plusargs("ble_text")) begin
         ble_there = 1'b1;

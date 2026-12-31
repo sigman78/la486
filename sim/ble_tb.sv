@@ -1,5 +1,5 @@
 // The Bluetooth receiver's line (patches/, ble_port.v) as far as the bytes for the keyboard controller and the mouse: a model of the
-// ESP32-C6 (firmware/ble) sends, usb_ports, usb_keyboard and usb_mouse take it. usage: +part=1 keys, 2 coming and going, mouse, lights, 3 beside USB, 4 text for a program (ble_text.v); +ppm=N the C6's clock is off by N
+// ESP32-C6 (firmware/ble) sends, usb_ports, usb_keyboard, usb_mouse and gameport take it. usage: +part=1 keys, 2 coming and going, mouse, lights, 3 beside USB, 4 text for a program (ble_text.v), 5 a gamepad as far as the game port; +ppm=N the C6's clock is off by N
 `timescale 1ns/1ps
 module ble_tb;
     logic usbclk = 0, clk = 0, usbrst_n = 0, rst_n = 0;
@@ -20,12 +20,13 @@ module ble_tb;
     logic [2:0] leds = 0;                                       // { caps, num, scroll }
     logic [1:0] typ1, typ2;
     logic there, text_tgl, cmd_tgl, cmd_ack; logic [6:0] text, cmd;
+    logic ble_pad, pad_xy_tgl, pad_kbmode; logic [11:0] pad; logic [15:0] pad_xy;
     logic [7:0] k_mod, k_1, k_2, k_3, k_4, m_btn, m_dx, m_dy, kd, md;
     usb_ports #(.CLK_MS(48_000)) ports (
         .usbclk, .usbrst_n, .usb1_dp(dp), .usb1_dm(dm), .usb2_dp(dp2), .usb2_dm(dm2), .ble_rx(rx), .ble_tx(tx), .ble_there(there), .ble_text(text), .ble_text_tgl(text_tgl), .ble_cmd(cmd), .ble_cmd_tgl(cmd_tgl), .ble_cmd_ack(cmd_ack), .leds, .typ1, .typ2, .conerr1(), .conerr2(),
-        .k_rep, .k_on, .k_mod, .k_1, .k_2, .k_3, .k_4, .m_rep, .m_on, .m_btn, .m_dx, .m_dy, .pad(), .dbg_wd(), .dbg_diag(), .dbg_conn(), .dbg_line());
+        .k_rep, .k_on, .k_mod, .k_1, .k_2, .k_3, .k_4, .m_rep, .m_on, .m_btn, .m_dx, .m_dy, .pad, .ble_pad, .pad_xy, .pad_xy_tgl, .dbg_wd(), .dbg_diag(), .dbg_conn(), .dbg_line());
     usb_keyboard #(.CLK_HZ(37_500_000), .REPEAT_DELAY_MS(450)) keyboard (.clk, .rst_n, .usbclk, .usbrst_n, .u_rep(k_rep), .u_on(k_on), .u_mod(k_mod), .u_k1(k_1), .u_k2(k_2), .u_k3(k_3), .u_k4(k_4),
-        .out_valid(kv), .out_data(kd), .out_ready(1'b1), .pad(12'd0), .pad_kbmode());
+        .out_valid(kv), .out_data(kd), .out_ready(1'b1), .pad, .pad_kbmode);
     usb_mouse mouse (.clk, .rst_n, .usbclk, .usbrst_n, .u_rep(m_rep), .u_on(m_on), .u_btn(m_btn), .u_dx(m_dx), .u_dy(m_dy), .enabled, .abort(1'b0), .out_valid(mv), .out_data(md), .out_ready(1'b1));
 
     // ---- the program's two ports
@@ -39,6 +40,20 @@ module ble_tb;
     task automatic program_hears(string want, string what); string s; all(s); check(s == want, $sformatf("%s: '%s', not '%s'", what, s, want)); endtask
     task automatic program_says(string s); logic [15:0] v; foreach (s[i]) begin do in(4'b0010, v); while (v[11]); out(4'b0001, 16'(s[i])); end endtask
 
+    // ---- the game port: a program's way to ask for the stick
+    logic g_read = 0, g_write = 0, g_valid; logic [31:0] g_rd;
+    gameport #(.CLK_HZ(37_500_000)) game (.clk, .rst_n, .io_address(16'h0200), .io_byteenable(4'b0010), .io_read(g_read), .io_write(g_write), .sel(), .io_readdatavalid(g_valid), .io_readdata(g_rd),
+        .dev_type({2{ble_pad || typ1 == 3}}), .pad_l(pad[11]), .pad_r(pad[10]), .pad_u(pad[9]), .pad_d(pad[8]), .pad_a(pad[7]), .pad_b(pad[6]), .pad_x(pad[5]), .pad_y(pad[4]), .kbmode(pad_kbmode),
+        .pad_xy, .pad_xy_tgl, .dbg_wd(8'd0), .dbg_type_kbd(2'd0), .dbg_type_mouse(2'd0), .dbg_conerr(1'b0), .dbg_conn(1'b0), .dbg_line(2'd0), .dbg_pc(14'd0));
+    task automatic port201(output logic [7:0] v); @(posedge clk); #1 g_read = 1; @(posedge clk); #1 g_read = 0; for (int i = 0; i < 200 && !g_valid; i++) begin @(posedge clk); #1; end check(g_valid, "201h does not answer"); v = g_rd[15:8]; endtask
+    // x, y: 0 to 255, -1 for a stick that is not there. b: the buttons 4 to 1, held
+    task automatic stick(int x, int y, logic [3:0] b, string what);
+        logic [7:0] v; real t0, t [4]; t = '{default: 0.0}; @(posedge clk); #1 g_write = 1; @(posedge clk); #1 g_write = 0; t0 = $realtime;
+        while ($realtime - t0 < 1.3e6) begin port201(v); for (int k = 0; k < 4; k++) if (v[k]) t[k] = ($realtime - t0) / 1000.0; end
+        check(~v[7:4] == b, $sformatf("%s: buttons %b, not %b", what, ~v[7:4], b)); check(t[2] > 1200 && t[3] > 1200, {what, ": a second stick"});
+        for (int k = 0; k < 2; k++) begin int w = k == 0 ? x : y; real u = 24.0 + w * 1100.0 / 255.0; check(w < 0 ? t[k] > 1200 : t[k] > u - 6 && t[k] < u + 2, $sformatf("%s: axis %0d takes %0.1f us, not %0.1f", what, k, t[k], u)); end
+    endtask
+
     string keys = "", moves = "";
     always @(posedge clk) begin if (kv) keys = {keys, $sformatf("%02x ", kd)}; if (mv) moves = {moves, $sformatf("%02x ", md)}; end
     task automatic said(string want, string what); check(keys == want, $sformatf("%s: '%s', not '%s'", what, keys, want)); keys = ""; endtask
@@ -47,6 +62,7 @@ module ble_tb;
     // ---- the C6
     semaphore line = new(1);
     logic [7:0] state [5] = '{default: 0};                      // what the keyboard holds, repeated with every sign of life
+    logic [7:0] gp [6] = '{0, 0, 8'h80, 8'h80, 8'h80, 8'h80};
     logic alive = 0; logic [7:0] on = 0;
     task automatic put(logic [7:0] b); rx = 0; #(BIT); for (int i = 0; i < 8; i++) begin rx = b[i]; #(BIT); end rx = 1; #(BIT); endtask
     task automatic report(logic [7:0] k, logic [7:0] d [], int spoil = 0, int cut = 0);
@@ -57,7 +73,8 @@ module ble_tb;
     task automatic press(logic [7:0] m, logic [7:0] a, logic [7:0] b = 0, logic [7:0] c = 0, logic [7:0] d = 0);
         state = '{m, a, b, c, d}; report(8'h81, '{m, a, b, c, d});
     endtask
-    task automatic beat(); report(8'h80, '{on}); if (on[0]) report(8'h81, '{state[0], state[1], state[2], state[3], state[4]}); if (on[2]) report(8'h83, '{0, 0, 8'h80, 8'h80, 8'h80, 8'h80}); endtask
+    task automatic beat(); report(8'h80, '{on}); if (on[0]) report(8'h81, '{state[0], state[1], state[2], state[3], state[4]}); if (on[2]) report(8'h83, '{gp[0], gp[1], gp[2], gp[3], gp[4], gp[5]}); endtask
+    task automatic play(logic [11:0] b, logic [7:0] x, logic [7:0] y); gp = '{b[11:4], {4'd0, b[3:0]}, x, y, 8'h11, 8'hEE}; report(8'h83, '{gp[0], gp[1], gp[2], gp[3], gp[4], gp[5]}); endtask
     initial forever begin #(100.0e6); if (alive) beat(); end
     task automatic say(string s); foreach (s[i]) begin line.get(); put(s[i]); line.put(); end endtask           // a report may come between two bytes
     logic [7:0] light = 0, b_in; int lights = 0; string heard = "";
@@ -130,6 +147,23 @@ module ble_tb;
         end
         // the C6 goes and comes back
         alive = 0; #0.36e9 state_is(8'h60, "the C6 has gone"); alive = 1; beat(); #5_000 state_is(8'h62, "it is back");
+        end else if (part == 5) begin
+        #60_000 stick(-1, -1, 4'b0000, "no gamepad");
+        on = 8'h05; beat(); #60_000 check(k_on && !m_on, "a keyboard and a gamepad"); stick(128, 128, 4'b0000, "in the middle");
+        play(12'h000, 8'h40, 8'hC0); #60_000 stick(64, 192, 4'b0000, "the stick"); play(12'h000, 0, 255); #60_000 stick(0, 255, 4'b0000, "its ends");
+        play(12'h0A0, 8'h80, 8'h01); #60_000 stick(128, 1, 4'b0101, "A and X"); play(12'h050, 8'hFE, 8'h80); #60_000 stick(254, 128, 4'b1010, "B and Y");
+        play(12'h600, 8'h10, 8'hF0); #60_000 stick(255, 0, 4'b0000, "the cross before the stick"); said("", "no keys");
+        // a wrong sum changes nothing; a lost report is made good; keys and movements beside it
+        report(8'h83, '{0, 0, 8'h20, 8'h20, 8'h80, 8'h80}, 1); #60_000 stick(255, 0, 4'b0000, "a wrong sum");
+        gp = '{8'h08, 0, 8'h33, 8'h44, 8'h80, 8'h80}; #110.0e6 stick(8'h33, 8'h44, 4'b0001, "a lost report");
+        on = 8'h07; beat(); play(12'h010, 8'h90, 8'h70); press(0, 8'h15); report(8'h82, '{0, 8'd5, 8'hFD}); press(0, 0); #60_000 said("2d f0 2d ", "a key beside it"); moved("08 05 03 ", "a movement beside it"); stick(8'h90, 8'h70, 4'b1000, "the gamepad beside them");
+        // its keys, for a receiver that leaves them to us: Start, Select, L
+        play(12'h001, 8'h80, 8'h80); play(12'h000, 8'h80, 8'h80); #60_000 said("5a f0 5a ", "Start"); play(12'h002, 8'h80, 8'h80); play(12'h000, 8'h80, 8'h80); #60_000 said("76 f0 76 ", "Select");
+        // it goes while something is held: no stick, no buttons, the key let go; and comes back with its first report
+        play(12'h088, 8'h00, 8'hFF); #60_000 said("e0 7d ", "L"); on = 8'h01; #110.0e6 said("e0 f0 7d ", "it has gone"); stick(-1, -1, 4'b0000, "gone");
+        play(12'h000, 8'h70, 8'h90); #60_000 stick(8'h70, 8'h90, 4'b0000, "back"); on = 8'h05; beat();
+        // the C6 loses its power
+        play(12'h0F0, 8'h00, 8'h00); #60_000 stick(0, 0, 4'b1111, "all buttons"); alive = 0; #0.4e9 check(!ble_pad && pad == 0 && pad_xy == 16'h8080, "the C6 has gone"); stick(-1, -1, 4'b0000, "without the C6");
         end else begin
         // USB goes first, and gives back
         on = 8'h03; #110.0e6 check(m_on, "the mouse");

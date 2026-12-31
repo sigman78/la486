@@ -103,7 +103,7 @@ class Case:
 
 class Menu(Case):
     """The C6's firmware in small, and a user: steps are (what has to be on the screen, the key to press then)"""
-    tty = True
+    tty, pad = True, "joystick"                                 # pad None: firmware from before PAD
     def __init__(self, devices, air, steps, breaks=None, **more):
         super().__init__("", {}, **more); self.devices, self.air, self.steps, self.speed, self.job, self.done, self.waiting, self.breaks, self.found = dict(devices), air, list(steps), 4, None, 0, 0, breaks, []
 
@@ -120,6 +120,10 @@ class Menu(Case):
         elif w[0] == "SPEED":
             if w[1:]: self.speed = int(w[1])
             self.say(f"Mouse speed {self.speed} of 7", ".")
+        elif w[0] == "PAD":
+            if self.pad is None: self.say("!Commands: LIST, SCAN, PAIR, FORGET, SPEED, WATCH, STOP"); return
+            if w[1:]: self.pad = w[1].lower(); assert self.pad in ("keys", "joystick")
+            self.say(f"Gamepad: {self.pad}", ".")
         elif w[0] == "FORGET": self.say("Forgotten: " + self.devices.pop(int(w[1])).split("  ")[-1].strip(), ".")
         elif w[0] == "SCAN":
             self.job = "SCAN"; self.found = []
@@ -149,6 +153,15 @@ class Menu(Case):
             self.steps.pop(0); self.done += 1; self.waiting = self.now(); self.last = rows
             if key is not None: self.keys = [(self.now(), key)]
         elif self.now() > self.waiting + 150: raise Exception(f"step {self.done}: not on the screen: {want}\n" + "\n".join(rows))
+
+
+class Older(Menu): pad = None
+
+
+class Itself(Menu):                                             # Select and Start were pressed on the gamepad
+    def look(self):
+        if self.done == 1 and self.pad == "joystick" and not getattr(self, "changed", 0): self.pad, self.changed = "keys", 1
+        super().look()
 
 
 UP, DOWN, INS, DEL, RIGHT, ESC, ENTER = 0x4800, 0x5000, 0x5200, 0x5300, 0x4D00, 0x011B, 0x1C0D
@@ -182,9 +195,12 @@ MOUSE, PAD, KEYS = "mouse     away               MX Master 4", "gamepad   away  
 AIR = ["keyboard   -48 dBm  Example K1", "mouse      -61 dBm  a bad mouse", "mouse      -70 dBm  a slow mouse"]
 THREE = {1: MOUSE, 2: PAD, 3: KEYS}
 M = {
-    "look and leave": (Menu(THREE, [], [(["> 1  mouse", "3  keyboard  connected", "Mouse speed 4 of 7   (4 is", "A Add"], ESC)]), 0, ["", "SPEED", "LIST"]),
+    "look and leave": (Menu(THREE, [], [(["> 1  mouse", "3  keyboard  connected", "Mouse speed 4 of 7   (4 is", "Gamepad: joystick", "A Add"], ESC)]), 0, ["", "SPEED", "PAD"]),
     "up and down": (Menu(THREE, [], [(["> 1  mouse"], UP), (["> 1  mouse"], DOWN), (["> 2  gamepad"], DOWN), (["> 3  keyboard"], DOWN), (["> 3  keyboard"], 0x1071)]), 0, None),
     "speed": (Menu(THREE, [], [(["speed 4"], ord("-")), (["speed 3"], ord("-")), (["speed 2"], ord("-")), (["speed 1"], ord("-")), (["speed 1"], ord("+")), (["speed 2"], RIGHT), (["speed 3"], ESC)]), 0, None),
+    "gamepad": (Menu(THREE, [], [(["Gamepad: joystick"], ord("g")), (["Gamepad: keys", "speed 4"], ord("G")), (["Gamepad: joystick"], ord("g")), (["Gamepad: keys"], ord("a")), (["Add a device", "!Gamepad: "], ESC), (["Gamepad: keys"], ESC)]), 0, None),
+    "gamepad, by itself": (Itself(THREE, [], [(["Gamepad: joystick"], None), (["Gamepad: keys"], ord("g")), (["Gamepad: joystick"], ESC)]), 0, None),
+    "older firmware": (Older(THREE, [], [(["> 1", "speed 4", "!Gamepad: ", "!Commands"], ord("g")), (["> 1", "!Gamepad: ", "!Commands"], ord("+")), (["speed 5", "!Commands"], ESC)]), 0, None),
     "remove": (Menu(THREE, [], [(["> 1"], DOWN), (["> 2"], DEL), (["Remove this device?", "> 2"], ord("n")), (["!Remove this", "> 2"], ord("R")), (["Remove this device?"], ord("Y")),
                                 (["Forgotten: 8BitDo", "!2  gamepad", "> 3  keyboard"], DOWN), (["!Forgotten", "> 3"], ESC)]), 0, None),
     "add": (Menu({}, AIR, [(["No devices are paired. Press A"], DEL), (["No devices", "!Remove this"], ord("a")), (["Add a device", "!paired. Press", "> A  keyboard"], ENTER), (["Type 482913", "Esc Stop"], None),

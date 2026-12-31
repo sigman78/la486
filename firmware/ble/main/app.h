@@ -1,5 +1,6 @@
 #pragma once
 #include "hid_map.h"
+#include "pad.h"
 #include "esp_timer.h"
 #include "host/ble_hs.h"
 
@@ -8,9 +9,9 @@ typedef enum { FROM_NOBODY, FROM_FPGA, FROM_USB } port_t;       // who gave a co
 
 // What the main task is told. Everything but the reports is done there, one thing after the other.
 typedef struct {
-    enum { EV_COMMAND, EV_SEEN, EV_CONNECTED, EV_ENCRYPTED, EV_GONE, EV_CODE, EV_LIGHTS } what;
+    enum { EV_COMMAND, EV_SEEN, EV_CONNECTED, EV_ENCRYPTED, EV_GONE, EV_CODE, EV_LIGHTS, EV_SET_UP } what;
     int      status;                                            // NimBLE's code; EV_SEEN: device; EV_CODE: the code; EV_LIGHTS: the lights
-    int      device;                                            // EV_CONNECTED, EV_GONE
+    int      device;                                            // EV_CONNECTED, EV_GONE, EV_SET_UP
     uint16_t conn;
     port_t   from;
     char     text[80];
@@ -20,6 +21,7 @@ void tell(const event_t *e);
 // ---- line.c: the serial line to the FPGA, and the USB port
 void line_start(void);
 void say(port_t to, const char *format, ...) __attribute__((format(printf, 2, 3)));      // one line of text
+void say_if_room(port_t to, const char *format, ...) __attribute__((format(printf, 2, 3)));      // never waits: for the reports, whose watcher may have gone
 void say_wait(port_t to);                                       // 00h: still at work
 void send_alive(uint8_t kinds);
 void send_keyboard(uint8_t mods, const uint8_t key[4]);
@@ -37,6 +39,7 @@ typedef struct {
     bool       known;                                           // map and handles are there from an earlier connection
     volatile bool ready;
     bool       refused;                                         // has forgotten us
+    bool       asks;                                            // starts the encryption itself when it comes back
     uint16_t   conn;
     int8_t     battery;                                         // -1: unknown
     int64_t    not_before;                                      // no new attempt until then
@@ -76,4 +79,6 @@ void radio_lights(uint8_t lights);
 void radio_refresh(void);                                       // sign of life, with the state of keyboard and gamepad
 uint8_t radio_kinds(uint16_t appearance);
 extern volatile port_t watcher;                                 // gets every report as text
+bool radio_pad_keys(void);                                      // the gamepad is keys now, and no joystick
+void radio_set_pad_keys(bool keys);
 extern volatile int mouse_speed;                                // 1 to 7, 4: as it comes

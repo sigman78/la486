@@ -6,6 +6,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include <ctype.h>
@@ -32,7 +33,10 @@ static struct {
     bool    encrypted;
     int     tries;                                              // each with other timing
     int64_t end;
+    int64_t secure_at;                                          // when to start the encryption, 0: not now
 } linking = {.device = -1};
+static volatile bool setting_up;                                // in its own task: a device may take its time, commands are answered all the same
+static TaskHandle_t setup_task;
 static uint8_t lights;                                          // the keyboard's, as the FPGA wants them
 static char wants_code[NAME];                                   // a keyboard that could not be paired without showing a code
 
@@ -64,6 +68,8 @@ static void load(void)
     size_t n = sizeof s;
     uint8_t speed;
     if (!nvs_get_u8(flash, "speed", &speed) && speed >= 1 && speed <= 7) mouse_speed = speed;
+    uint8_t keys;
+    if (!nvs_get_u8(flash, "padkeys", &keys)) radio_set_pad_keys(keys == 1);
     if (nvs_get_blob(flash, "devices", s, &n) || n != sizeof s) return;
     for (int i = 0; i < DEVICES; i++) {
         if (!s[i].paired) continue;
@@ -71,6 +77,7 @@ static void load(void)
         memcpy(dev[i].addr.val, s[i].addr, 6);
         memcpy(dev[i].name, s[i].name, NAME);
         dev[i].name[NAME - 1] = 0;
+        dev[i].asks = dev[i].kinds & HID_PAD;
     }
 }
 
@@ -95,7 +102,7 @@ static bool no_keyboard(void)
 static void listen(void)
 {
     int away = 0, here = 0;
-    if (linking.device >= 0) return;
+    if (linking.device >= 0 || setting_up) return;
     for (int i = 0; i < DEVICES; i++) {
         here += dev[i].conn != BLE_HS_CONN_HANDLE_NONE;
         away += dev[i].paired && dev[i].conn == BLE_HS_CONN_HANDLE_NONE;
@@ -111,7 +118,7 @@ static void link_fails(const char *why)
     if (i < 0) return;
     bool fresh = linking.fresh;
     ESP_LOGW(TAG, "device %d: %s", i + 1, why);
-    linking.device = -1;
+    linking.device = -1; linking.secure_at = 0;
     dev[i].not_before = now() + 5000;
     if (dev[i].conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(dev[i].conn, BLE_ERR_REM_USER_CONN_TERM);
     else if (ble_gap_conn_active()) ble_gap_conn_cancel();
@@ -127,7 +134,7 @@ static void link_fails(const char *why)
 static bool try_again(void)
 {
     if (linking.encrypted || linking.tries >= 9 || now() > linking.end - 1000) return false;
-    linking.tries++;
+    linking.tries++; linking.secure_at = 0;
     return radio_connect(linking.device, &dev[linking.device].addr, 4000, linking.tries);
 }
 
@@ -162,7 +169,15 @@ static void connected(const event_t *e)
         if (!linking.fresh || !try_again()) link_fails("No connection.");
         return;
     }
-    int rc = ble_gap_security_initiate(e->conn);
+    // A gamepad (8BitDo) asks for the encryption itself, a tenth of a second after it has come back, and NimBLE starts it then. Started from here
+    // as well it was started twice: the connection broke with error 3Dh, or was deaf. So such a device gets the time to ask.
+    linking.secure_at = now() + (dev[e->device].asks && !linking.fresh ? 700 : 0);
+}
+
+static void secure(void)
+{
+    linking.secure_at = 0;
+    int rc = ble_gap_security_initiate(dev[linking.device].conn);
     if (rc && rc != BLE_HS_EALREADY) link_fails("The device refuses encryption.");
 }
 
@@ -177,23 +192,49 @@ static void encrypted(const event_t *e)
         if (dev[i].refused) dev[i].not_before = now() + 30000;
         return;
     }
-    linking.encrypted = true;
-    int64_t t = now();
-    int rc = radio_setup(i);
-    ESP_LOGI(TAG, "device %d: set up in %d ms, %d", i + 1, (int)(now() - t), rc);
-    if (rc) { link_fails("The device does not answer as it should."); return; }
+    linking.encrypted = true; linking.secure_at = 0;
+    setting_up = true;
+    xTaskNotifyGive(setup_task);
+    int64_t end = now() + (linking.fresh ? 20000 : 10000);
+    if (linking.end < end) linking.end = end;                   // then tick() ends the connection, and with it the setup
+}
+
+static void setup(void *arg)
+{
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        int i = linking.device;
+        int64_t t = now();
+        int rc = i < 0 ? BLE_HS_ENOTCONN : radio_setup(i);
+        ESP_LOGI(TAG, "device %d: set up in %d ms, %d", i + 1, (int)(now() - t), rc);
+        tell(&(event_t){.what = EV_SET_UP, .status = rc, .device = i});
+    }
+}
+
+static void set_up(const event_t *e)
+{
+    int i = linking.device, rc = e->status;
+    setting_up = false;
+    if (i < 0 || i != e->device) return;                        // it was given up in the meantime
+    if (!rc && dev[i].conn == BLE_HS_CONN_HANDLE_NONE) rc = BLE_HS_ENOTCONN;
+    if (rc) {
+        dev[i].asks = !dev[i].asks;                             // the other way next time
+        link_fails("The device does not answer as it should.");
+        return;
+    }
     if (!dev[i].known) { link_fails("It is no keyboard, mouse or gamepad."); return; }
     dev[i].kinds = dev[i].map.kinds;
     dev[i].refused = false;
     radio_lights(lights);
     struct ble_gap_conn_desc c;
-    if (!ble_gap_conn_find(e->conn, &c) && c.conn_itvl > 12)
-        ble_gap_update_params(e->conn, &(struct ble_gap_upd_params){.itvl_min = 6, .itvl_max = 12, .supervision_timeout = 300});
-    if (linking.fresh && !ble_gap_conn_find(e->conn, &c)) {
+    if (!ble_gap_conn_find(dev[i].conn, &c) && c.conn_itvl > 12)
+        ble_gap_update_params(dev[i].conn, &(struct ble_gap_upd_params){.itvl_min = 6, .itvl_max = 12, .supervision_timeout = 300});
+    if (linking.fresh && !ble_gap_conn_find(dev[i].conn, &c)) {
         dev[i].addr = c.peer_id_addr;                           // its real address, if it hides behind changing ones
         for (int k = 0; k < DEVICES; k++)
             if (k != i && dev[k].paired && same_addr(&dev[k].addr, &dev[i].addr)) dev[k].paired = false;
         dev[i].paired = true;
+        dev[i].asks = dev[i].kinds & HID_PAD;
         save();
         if (linking.from) {
             if (dev[i].battery >= 0) say(linking.from, "Paired: %s, %s, battery %d %%", dev[i].name, kind_name(dev[i].kinds), dev[i].battery);
@@ -298,12 +339,21 @@ static void command(event_t *e)
             nvs_commit(flash);
         }
         say(to, "Mouse speed %d of 7", mouse_speed);
+    } else if (!strcasecmp(word, "PAD")) {                      // Select and Start change it, too, but only until the next start
+        if (arg) {
+            bool keys = !strcmp(arg, "KEYS");
+            if (!keys && strcmp(arg, "JOYSTICK")) { say(to, "!PAD JOYSTICK or PAD KEYS."); return; }
+            radio_set_pad_keys(keys);
+            nvs_set_u8(flash, "padkeys", keys);
+            nvs_commit(flash);
+        }
+        say(to, "Gamepad: %s", radio_pad_keys() ? "keys" : "joystick");
     } else if (!strcasecmp(word, "WATCH")) {
         begin(WATCH, to, 24 * 3600);
         watcher = to;
         return;
     } else if (strcasecmp(word, "STOP")) {
-        say(to, "!Commands: LIST, SCAN, PAIR, FORGET, SPEED, WATCH, STOP");
+        say(to, "!Commands: LIST, SCAN, PAIR, FORGET, SPEED, PAD, WATCH, STOP");
         return;
     }
     good(to);
@@ -333,6 +383,7 @@ static void tick(void)
         for (int i = 0; i < DEVICES; i++) if (dev[i].paired) forget(i);
         save();
     }
+    if (linking.device >= 0 && linking.secure_at && t >= linking.secure_at) secure();
     if (linking.device >= 0 && t > linking.end) link_fails("Nothing came of it in time.");
     if (founds == FOUND && job.what == IDLE) founds = 0;        // strangers with changing addresses
 
@@ -347,12 +398,12 @@ static void tick(void)
             say(job.from, "%d Bluetooth devices heard, %d of them for us.", heard, founds);
             job_ends(NULL);
         }
-    } else if (job.what == PAIR && linking.device < 0 && !ble_gap_conn_active()) {
+    } else if (job.what == PAIR && linking.device < 0 && !setting_up && !ble_gap_conn_active()) {
         int f = job.target >= 0 ? job.target : best(job.kinds, t > job.end - 55000, -127);
         if (f >= 0 && !job.first) job.first = t;                // a little time for a stronger one, and for the name
         if (f >= 0 && (job.target >= 0 || t > job.first + 1500)) pair(f);
         else if (t > job.end) job_ends("Nothing found in pairing mode.");
-    } else if ((job.what == IDLE || job.what == WATCH) && linking.device < 0 && no_keyboard() && !ble_gap_conn_active()) {
+    } else if ((job.what == IDLE || job.what == WATCH) && linking.device < 0 && !setting_up && no_keyboard() && !ble_gap_conn_active()) {
         int f = best(HID_KEYBOARD, false, job.what == WATCH ? NEAR - 15 : NEAR);
         if (f < 0) auto_first = 0;
         else if (!auto_first) auto_first = t;
@@ -381,6 +432,7 @@ void app_main(void)
     gpio_config_t b = {.pin_bit_mask = 1ULL << BUTTON, .mode = GPIO_MODE_INPUT, .pull_up_en = 1};
     gpio_config(&b);
     line_start();
+    xTaskCreate(setup, "setup", 8192, NULL, 1, &setup_task);
     radio_start();
     load();
     esp_timer_handle_t timer;
@@ -398,18 +450,19 @@ void app_main(void)
             case EV_ENCRYPTED: encrypted(&e); break;
             case EV_CODE:      code_wanted(&e); break;
             case EV_GONE:
-                if (linking.device != e.device) break;
+                if (linking.device != e.device || setting_up) break;      // the setup ends with an error by itself
                 if (e.status != BLE_HS_HCI_ERR(BLE_ERR_CONN_ESTABLISHMENT)) link_fails("The device ended the connection.");
                 else if (!try_again()) link_fails("No connection.");
                 break;
+            case EV_SET_UP:    set_up(&e); break;
             case EV_LIGHTS:    if (e.status != lights) radio_lights(lights = e.status); break;
             case EV_SEEN:
-                if (linking.device >= 0 || job.what == PAIR || !dev[e.status].paired || ble_gap_conn_active()) break;
+                if (linking.device >= 0 || setting_up || job.what == PAIR || !dev[e.status].paired || ble_gap_conn_active()) break;
                 linking.device = e.status; linking.fresh = false; linking.from = FROM_NOBODY; linking.encrypted = false; linking.tries = 0; linking.end = now() + 10000;
                 if (!radio_connect(e.status, &dev[e.status].addr, 4000, 0)) link_fails("No connection.");
                 break;
             }
         }
-        if (now() >= next) { next = now() + 100; tick(); }
+        if (now() >= next || linking.secure_at) { next = now() + 100; tick(); }
     }
 }

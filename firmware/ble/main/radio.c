@@ -37,9 +37,11 @@ uint8_t radio_kinds(uint16_t appearance)
 }
 
 // ---- reports -------------------------------------------------------------------------------------------------------
-static void keyboards(bool always)                              // all of them are one keyboard for the PC
+static pad_t pad;
+
+static void keyboards(bool always)                              // all of them, and a gamepad's keys, are one keyboard for the PC
 {
-    uint8_t mods = 0, held[DEVICES * HID_KEYS], key[4];
+    uint8_t mods = pad.mods, held[DEVICES * HID_KEYS + sizeof pad.key], key[4];
     int n = 0;
     for (int i = 0; i < DEVICES; i++) {
         if (!dev[i].ready) continue;
@@ -47,6 +49,8 @@ static void keyboards(bool always)                              // all of them a
         memcpy(held + n, dev[i].state.key, dev[i].state.n);
         n += dev[i].state.n;
     }
+    memcpy(held + n, pad.key, pad.n);
+    n += pad.n;
     memcpy(key, sent_keys, 4);
     hid_four_keys(key, held, n);
     if (!always && mods == sent_mods && !memcmp(key, sent_keys, 4)) return;
@@ -71,10 +75,32 @@ static void mice(int dx, int dy)
     send_mouse(buttons, x, y);
 }
 
-static void pads(void)
+static const hid_state_t *pads(void)                            // the first gamepad is the PC's; NULL: none
 {
     for (int i = 0; i < DEVICES; i++)
-        if (dev[i].ready && dev[i].map.kinds & HID_PAD) { send_pad(dev[i].state.pad, dev[i].state.axis); return; }
+        if (dev[i].ready && dev[i].map.kinds & HID_PAD) {
+            pad_update(&pad, dev[i].state.pad, dev[i].state.axis, now());
+            return &dev[i].state;
+        }
+    pad_clear(&pad);
+    return NULL;
+}
+
+static void joystick(const hid_state_t *s)
+{
+    if (s && !pad.keys) send_pad(pad.buttons, (uint8_t[]){pad.xy[0], pad.xy[1], s->axis[2], s->axis[3]});
+}
+
+bool radio_pad_keys(void) { return pad.keys; }
+
+void radio_set_pad_keys(bool keys)                              // what is held changes with it
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    pad.keys = keys;
+    pads();
+    keyboards(false);
+    xSemaphoreGive(lock);
+    radio_refresh();
 }
 
 void radio_refresh(void)
@@ -83,9 +109,12 @@ void radio_refresh(void)
     xSemaphoreTake(lock, portMAX_DELAY);
     for (int i = 0; i < DEVICES; i++)
         if (dev[i].ready) kinds |= dev[i].map.kinds;
+    const hid_state_t *p = pads();
+    if (p) kinds |= HID_KEYBOARD;                               // Enter and Esc at least
+    if (pad.keys) kinds &= ~HID_PAD;                            // the PC sees no joystick then
     send_alive(kinds);
     if (kinds & HID_KEYBOARD) keyboards(true);
-    if (kinds & HID_PAD) pads();
+    joystick(p);
     xSemaphoreGive(lock);
 }
 
@@ -100,17 +129,17 @@ static void incoming(int i, uint16_t handle, const struct os_mbuf *om)
     xSemaphoreTake(lock, portMAX_DELAY);
     hid_state_t *s = &d->state;
     int kinds = hid_report(&d->map, s, d->in[k].report, b, n);
-    if (kinds & HID_KEYBOARD) keyboards(false);
+    if (kinds & HID_PAD) joystick(pads());
+    if (kinds & (HID_KEYBOARD | HID_PAD)) keyboards(false);
     if (kinds & HID_MOUSE) mice(s->dx, s->dy);
-    if (kinds & HID_PAD) pads();
     port_t w = watcher;
     if (w) {
         char hex[3 * 24 + 1] = "";
         for (int h = 0; h < n && h < 24; h++) snprintf(hex + 3 * h, 4, " %02x", b[h]);
-        if (kinds & HID_KEYBOARD) say(w, "%d keyboard  shifts %02x  keys %02x %02x %02x %02x  |%s", i + 1, sent_mods, sent_keys[0], sent_keys[1], sent_keys[2], sent_keys[3], hex);
-        else if (kinds & HID_MOUSE) say(w, "%d mouse  buttons %x  %+d %+d  |%s", i + 1, s->buttons, (int)s->dx, (int)s->dy, hex);
-        else if (kinds & HID_PAD) say(w, "%d gamepad  buttons %03x  left %d %d  right %d %d  |%s", i + 1, s->pad, s->axis[0], s->axis[1], s->axis[2], s->axis[3], hex);
-        else say(w, "%d ignored  report %x  |%s", i + 1, d->in[k].report, hex);
+        if (kinds & HID_KEYBOARD) say_if_room(w, "%d keyboard  shifts %02x  keys %02x %02x %02x %02x  |%s", i + 1, sent_mods, sent_keys[0], sent_keys[1], sent_keys[2], sent_keys[3], hex);
+        else if (kinds & HID_MOUSE) say_if_room(w, "%d mouse  buttons %x  %+d %+d  |%s", i + 1, s->buttons, (int)s->dx, (int)s->dy, hex);
+        else if (kinds & HID_PAD) say_if_room(w, "%d gamepad  %s  buttons %03x  left %d %d  right %d %d  |%s", i + 1, pad.keys ? "keys" : "joystick", s->pad, s->axis[0], s->axis[1], s->axis[2], s->axis[3], hex);
+        else say_if_room(w, "%d ignored  report %x  |%s", i + 1, d->in[k].report, hex);
     }
     xSemaphoreGive(lock);
 }
@@ -121,7 +150,7 @@ static void silent(int i)                                       // gone: nothing
     bool was = dev[i].ready;
     dev[i].ready = false;
     hid_state_clear(&dev[i].state);
-    if (was) { keyboards(false); mice(0, 0); }
+    if (was) { pads(); keyboards(false); mice(0, 0); }
     xSemaphoreGive(lock);
     if (was) radio_refresh();
 }
@@ -181,6 +210,8 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
         if (!e->enc_change.status && dev[i].known) dev[i].ready = true;      // the key that woke it is on its way already
+        if (!ble_gap_conn_find(e->enc_change.conn_handle, &c))
+            ESP_LOGI(TAG, "device %d: encrypted %d, status %x, bonded %d, key of %d bytes, every %d.%02d ms", i + 1, c.sec_state.encrypted, e->enc_change.status, c.sec_state.bonded, c.sec_state.key_size, c.conn_itvl * 5 / 4, c.conn_itvl * 125 % 100);
         tell(&(event_t){.what = EV_ENCRYPTED, .status = e->enc_change.status, .conn = e->enc_change.conn_handle});
         break;
     case BLE_GAP_EVENT_DISCONNECT:
@@ -194,7 +225,11 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         break;
     case BLE_GAP_EVENT_CONN_UPDATE:
         if (!ble_gap_conn_find(e->conn_update.conn_handle, &c))
-            ESP_LOGI(TAG, "device %d: every %d.%02d ms, latency %d", i + 1, c.conn_itvl * 5 / 4, c.conn_itvl * 125 % 100, c.conn_latency);
+            ESP_LOGI(TAG, "device %d: status %x, every %d.%02d ms, latency %d", i + 1, e->conn_update.status, c.conn_itvl * 5 / 4, c.conn_itvl * 125 % 100, c.conn_latency);
+        break;
+    case BLE_GAP_EVENT_L2CAP_UPDATE_REQ:
+    case BLE_GAP_EVENT_CONN_UPDATE_REQ:
+        ESP_LOGI(TAG, "device %d asks for %d to %d, latency %d", i + 1, e->conn_update_req.peer_params->itvl_min, e->conn_update_req.peer_params->itvl_max, e->conn_update_req.peer_params->latency);
         break;
     case BLE_GAP_EVENT_PASSKEY_ACTION:
         if (e->passkey.params.action == BLE_SM_IOACT_DISP) {
@@ -381,7 +416,7 @@ int radio_setup(int i)
         if (!d->map.kinds || !d->ins) return 0;                 // nothing for us, main.c says so
         hid_state_clear(&d->state);
         d->known = true;
-        d->ready = true;
+        if (d->conn != BLE_HS_CONN_HANDLE_NONE) d->ready = true;
     }
     for (int k = 0; k < d->ins && !rc; k++)
         rc = waited(ble_gattc_write_flat(d->conn, d->in[k].ccc, (uint8_t[]){1, 0}, 2, on_written, NULL));

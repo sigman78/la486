@@ -67,30 +67,43 @@ void send_pad(uint16_t buttons, const uint8_t axis[4])
     report(0x83, (uint8_t[]){buttons >> 4, buttons & 15, axis[0], axis[1], axis[2], axis[3]}, 6);
 }
 
-static void put(port_t to, const char *b, size_t n, int ms)     // ms: how long to wait for room
+static void put(port_t to, const char *b, size_t n, int ms)     // ms: how long to wait for room; 0: all of it at once or nothing
 {
-    xSemaphoreTake(one_line, portMAX_DELAY);
+    if (!xSemaphoreTake(one_line, ms ? portMAX_DELAY : 0)) return;
     if (to == FROM_USB) {
         usb_serial_jtag_write_bytes(b, n, pdMS_TO_TICKS(ms));
-    } else if (to == FROM_FPGA) {
+    } else if (to == FROM_FPGA && (ms || xStreamBufferSpacesAvailable(text) >= n)) {
         xStreamBufferSend(text, b, n, pdMS_TO_TICKS(ms));
         xTaskNotifyGive(writer_task);
     }
     xSemaphoreGive(one_line);
 }
 
-void say(port_t to, const char *format, ...)
+static void line(port_t to, int ms, const char *format, va_list a)
 {
     char b[160];
-    va_list a;
-    va_start(a, format);
     int n = vsnprintf(b, sizeof b - 2, format, a);
-    va_end(a);
     if (n > (int)sizeof b - 3) n = sizeof b - 3;
     for (int i = 0; i < n; i++)
         if (b[i] < ' ' || b[i] > '~') b[i] = '?';
     b[n++] = '\r'; b[n++] = '\n';
-    put(to, b, n, 50);
+    put(to, b, n, ms);
+}
+
+void say(port_t to, const char *format, ...)
+{
+    va_list a;
+    va_start(a, format);
+    line(to, 50, format, a);
+    va_end(a);
+}
+
+void say_if_room(port_t to, const char *format, ...)
+{
+    va_list a;
+    va_start(a, format);
+    line(to, 0, format, a);
+    va_end(a);
 }
 
 void say_wait(port_t to) { put(to, "", 1, 50); }

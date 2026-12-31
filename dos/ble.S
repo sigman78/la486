@@ -268,8 +268,16 @@ menu_start:
     call screen_on
     mov si, offset speed
     call set_speed
+    mov byte ptr [pad_line], 0
+    mov si, offset pad
+    call set_pad                                # (an older receiver does not know it: then no line and no key)
     mov byte ptr [note], 0
 devices:
+    cmp byte ptr [pad_line], 0                  # Select and Start on the gamepad change it, too
+    je 1f
+    mov si, offset pad
+    call set_pad
+1:
     mov si, offset list
     mov di, offset paired
     mov cx, ROWS
@@ -331,6 +339,8 @@ devices:
     je add_one
     cmp al, 'r'
     je remove
+    cmp al, 'g'
+    je other_pad
     cmp al, 'q'
     jne devices
 quit:
@@ -378,6 +388,28 @@ set_speed:
     call copy
     mov si, offset own_speed
     dec di
+    call copy
+9:  ret
+
+other_pad:
+    mov si, offset pad_keys
+    cmp byte ptr [pad_line + PAD_AT], 'j'
+    je 1f
+    mov si, offset pad_joystick
+    cmp byte ptr [pad_line + PAD_AT], 'k'
+    jne devices
+1:  call set_pad
+    jmp devices
+# the same for the line about the gamepad
+set_pad:
+    mov di, offset found
+    mov cx, ROWS
+    call collect
+    jc 9f
+    mov si, offset found
+    cmp word ptr [count], 0
+    je 9f
+    mov di, offset pad_line
     call copy
 9:  ret
 
@@ -679,7 +711,12 @@ draw:
     call empty_rows
     mov si, [below]
     call row
-    mov cx, 3
+    mov si, [below]                             # the gamepad's line only beside the mouse's
+    cmp si, offset nothing
+    je 3f
+    mov si, offset pad_line
+3:  call row
+    mov cx, 2
     call empty_rows
     mov ah, BAR
     mov si, [keys]
@@ -717,9 +754,13 @@ forget_n: .asciz "1"
 speed:   .asciz "SPEED"
 speed_to: .ascii "SPEED "
 speed_n: .asciz "4"
+pad:     .asciz "PAD"
+pad_keys: .asciz "PAD KEYS"
+pad_joystick: .asciz "PAD JOYSTICK"
+    .set PAD_AT, 9                              # the first letter in "Gamepad: keys"
 title1:  .asciz "Bluetooth keyboards, mice and gamepads"
 head1:   .asciz "Paired devices"
-keys1:   .asciz "A Add   Del Remove   + - Mouse speed   Esc End"
+keys1:   .asciz "A Add   Del Remove   + - Mouse speed   G Gamepad mode   Esc End"
 title2:  .asciz "Add a device"
 head2:   .asciz "Put the device into pairing mode. It appears here after a few seconds."
 keys2:   .asciz "Enter Pair   R Search again   Esc Back"
@@ -746,6 +787,7 @@ help:
     .ascii "BLE PAIR B          pairs one of them; or BLE PAIR KEYBOARD, MOUSE, PAD\r\n"
     .ascii "BLE FORGET 2        removes a paired device; or BLE FORGET ALL\r\n"
     .ascii "BLE SPEED [1-7]     the mouse's speed\r\n"
+    .ascii "BLE PAD KEYS        the gamepad is keys; BLE PAD JOYSTICK: a joystick\r\n"
     .asciz "BLE WATCH           every report as it arrives\r\n\nEsc ends SCAN, PAIR and WATCH.\r\n"
 stop:    .byte 0                                # bit 0: Esc was pressed, bit 1: the receiver knows
 menu:    .byte 0
@@ -764,6 +806,7 @@ _end:
     SPACE \name, 2
     .endr
     SPACE note, WIDTH
+    SPACE pad_line, WIDTH
     SPACE buffer, MOST+2
     SPACE paired, WIDTH*ROWS
     SPACE found, WIDTH*ROWS
