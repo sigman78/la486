@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SiGMan <476989+sigman78@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 01:14:59 -0800
+Subject: [PATCH] IO_RD_REG: a register behind the devices' read data
+
+Their selection comes from all over the chip and ended in the CPU's write-back in the same clock. An I/O read takes one clock more. In simulation a
+check stops if a device answers before its read was taken.
+---
+ hw/rtl/top/pc_soc.v | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/hw/rtl/top/pc_soc.v b/hw/rtl/top/pc_soc.v
+index 4fb934a..492b855 100644
+--- a/hw/rtl/top/pc_soc.v
++++ b/hw/rtl/top/pc_soc.v
+@@ -394,8 +394,29 @@ assign io_read            = c_io_read  && !l_sel;
+ assign io_write           = c_io_write && !l_sel;
+ assign io_writedata       = c_io_writedata;
+ assign x_io_waitrequest   = io_waitrequest;
++`ifdef IO_RD_REG
++// (la486) a register at the end of the devices' answers: their selection is up to 12 levels, from all over the chip, and the CPU
++// put it into its write-back in the same clock. An I/O read takes one clock more; the CPU has one on its way at most (cpu_io.v)
++reg         io_rdv_q;
++reg  [31:0] io_rd_q;
++always @(posedge clk) begin io_rdv_q <= cpu_rst_n && io_readdatavalid; io_rd_q <= io_readdata; end
++assign x_io_readdatavalid = io_rdv_q;
++assign x_io_readdata      = io_rd_q;
++`ifndef SYNTHESIS
++// an answer before its read was taken (waitrequest low) would now start the read a second time
++reg         io_rd_due;
++wire        io_rd_take = io_read && !io_waitrequest;
++always @(posedge clk) begin
++    io_rd_due <= cpu_rst_n && (io_rd_due || io_rd_take) && !io_readdatavalid;
++    if(cpu_rst_n && io_readdatavalid && !io_rd_due && !io_rd_take) begin
++        $display("ERROR: I/O read %04x answered before it was taken", io_address); $fatal(1);
++    end
++end
++`endif
++`else
+ assign x_io_readdatavalid = io_readdatavalid;
+ assign x_io_readdata      = io_readdata;
++`endif
+ assign pw_address         = mv_address;
+ assign pw_writedata       = mv_writedata;
+ assign pw_byteenable      = mv_byteenable;

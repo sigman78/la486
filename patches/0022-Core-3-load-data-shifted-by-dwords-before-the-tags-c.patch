@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: SiGMan <476989+sigman78@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 01:14:59 -0800
+Subject: [PATCH] Core 3: load data shifted by dwords before the tags choose
+ the way
+
+The choice of the dword in each way's line no longer waits for the tag compare; the forwarded bytes are merged after it, and only the shift
+by 0 to 3 bytes is left. The same data, proven with yosys (sat -prove) for at most one way that hits. 5 levels less on the slowest path.
+---
+ hw/rtl/cpu/core3/c3_mem.v | 22 +++++++++++++++++-----
+ 1 file changed, 17 insertions(+), 5 deletions(-)
+
+diff --git a/hw/rtl/cpu/core3/c3_mem.v b/hw/rtl/cpu/core3/c3_mem.v
+index a4b9f55..2a84039 100644
+--- a/hw/rtl/cpu/core3/c3_mem.v
++++ b/hw/rtl/cpu/core3/c3_mem.v
+@@ -336,15 +336,27 @@ wire         m_r   = r_we  && eq_r;
+ wire         m_2   = w2_we && eq_2;
+ reg  [3:0]   hit;
+ reg  [63:0]  sdat;
+-reg  [127:0] ln;
++// (la486) a line's 11 bytes from the load's dword on; only the shift by 0 to 3 bytes is left for after the tag compare. The same
++// data as from the whole line, merged, picked by the hit and then shifted (one way hits at most), 5 levels earlier on the ECP5
++function [87:0] from_dw(input [127:0] l, input [1:0] d);
++    from_dw = d == 2'd0 ? l[87:0] : d == 2'd1 ? l[119:32] : d == 2'd2 ? { 24'd0, l[127:64] } : { 56'd0, l[127:96] };
++endfunction
++wire [87:0]  r_dw   = from_dw(r_ld, s_o[3:2]), w2_dw = from_dw(w2_ld, s_o[3:2]);
++wire [15:0]  r_bd   = r_be >> { s_o[3:2], 2'b00 }, w2_bd = w2_be >> { s_o[3:2], 2'b00 };
++reg          f_r, f_2;                      // the way that hits is the one that R / W2 writes
++reg  [87:0]  ln;
+ always @(*) begin
+-    sdat = 64'd0;
++    ln = 88'd0;
+     for(w = 0; w < 4; w = w + 1) begin
+         hit[w] = tq[w][20] && tq[w][19:0] == t_pg;
+-        for(k = 0; k < 16; k = k + 1)
+-            ln[k*8 +: 8] = (m_r && r_way[w] && r_be[k]) ? r_ld[k*8 +: 8] : (m_2 && w2_way[w] && w2_be[k]) ? w2_ld[k*8 +: 8] : dq[w][k*8 +: 8];
+-        if(hit[w]) sdat = sdat | (ln >> { s_o, 3'b000 });
++        if(hit[w]) ln = ln | from_dw(dq[w], s_o[3:2]);
+     end
++    f_r = m_r && |(hit & r_way);
++    f_2 = m_2 && |(hit & w2_way);
++    for(k = 0; k < 11; k = k + 1)
++        if(f_r && r_bd[k])       ln[k*8 +: 8] = r_dw[k*8 +: 8];
++        else if(f_2 && w2_bd[k]) ln[k*8 +: 8] = w2_dw[k*8 +: 8];
++    sdat = ln >> { s_o[1:0], 3'b000 };
+ end
+ wire         s_uc  = t_uc;
+ wire         s_hit = |hit;

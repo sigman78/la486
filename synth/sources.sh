@@ -11,4 +11,4 @@ rm -rf $O/rtl; cp -r $W/hw/rtl $O/rtl; R=$O/rtl; scripts/lean.sh $R; scripts/ecp
 # without core 2 and the x87 units (fpu_decode stays: it knows the instructions' forms)
 { sed 's/#.*//' $R/pc_soc.f | grep -v 'cpu_core2\|c3_fpu\.v\|fpu3/\|fpu/fpu\.v\|fpu_arith\|fpu_fpipe' | sed "s|[^ ]*hw/rtl|$R|" | xargs -n1
   echo $ROOT/rtl/cpu/c3_nofpu.v; } > $O/open486.f
-echo CORE3 SYS1CLK DDR1CLK NO_FPU L2_CACHE SCAN_BRAM BLT_BRAM NO_NE2000 DBGMON_LITE LA486 UART_KBD HOST_PORT USB_ONE_PORT VGA_NO_BORDER VGA_60HZ NV_FLASH SVGA_640 BLE_PORT > $O/defines
+echo CORE3 SYS1CLK DDR1CLK NO_FPU L2_CACHE SCAN_BRAM BLT_BRAM NO_NE2000 DBGMON_LITE LA486 UART_KBD HOST_PORT USB_ONE_PORT VGA_NO_BORDER VGA_60HZ NV_FLASH SVGA_640 BLE_PORT IO_RD_REG > $O/defines
