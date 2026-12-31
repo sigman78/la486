@@ -17,7 +17,7 @@
 module ulx3s_pc #(
     parameter              ROM_INIT      = "rom.hex",
     parameter              CFG_INIT      = "cfg.hex",
-    parameter int unsigned PC_HZ         = 37_500_000, // or 45_000_000
+    parameter int unsigned PC_HZ         = 37_500_000, // or 45_000_000 or 50_000_000
     parameter int unsigned SOFT_RST_BITS = 22          // the PC's own reset lasts 2^this clocks: a monitor loses the picture
 ) (
     input  logic        clk_25mhz,
@@ -83,7 +83,7 @@ module ulx3s_pc #(
     );
     // the PC's: 25 MHz / REFERENCE * FEEDBACK * SECOND / OUTPUT, the oscillator (before OUTPUT) at 600 or 675 MHz
     localparam bit          PC_45         = PC_HZ == 45_000_000;
-    localparam int unsigned PLL_REFERENCE = PC_45 ? 2 : 1, PLL_FEEDBACK = PC_45 ? 6 : 4, PLL_SECOND = PC_45 ? 9 : 6, PLL_OUTPUT = PC_45 ? 15 : 16;
+    localparam int unsigned PLL_REFERENCE = PC_45 ? 2 : 1, PLL_FEEDBACK = PC_45 ? 6 : 4, PLL_SECOND = PC_45 ? 9 : 6, PLL_OUTPUT = PC_45 ? 15 : PC_HZ == 50_000_000 ? 12 : 16;
     pll_core #(.REFERENCE(PLL_REFERENCE), .FEEDBACK(PLL_FEEDBACK), .SECOND(PLL_SECOND), .OUTPUT(PLL_OUTPUT)) pc_pll (
         .clk_25mhz, .clk, .locked(pc_locked)
     );

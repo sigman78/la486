@@ -1,5 +1,5 @@
 #!/bin/bash
-# The whole board in Verilator (sim/ulx3s_tb.sv). usage: [KEEP=1] [PC_HZ=45000000] ulx3s.sh build -> build/ulx3s/sim/obj
+# The whole board in Verilator (sim/ulx3s_tb.sv). usage: [KEEP=1] [PC_HZ=50000000] ulx3s.sh build -> build/ulx3s/sim/obj
 #                                                        ulx3s.sh NAME [plusargs]   -> build/ulx3s/sim/run_NAME: console.txt, sim.log, *.png
 set -e
 cd "$(dirname "$0")/.."; ROOT=$PWD; W=$ROOT/build/open486; O=$ROOT/build/ulx3s/sim; mkdir -p $O; R=$ROOT/build/ulx3s/rtl

@@ -3,7 +3,7 @@
 
 yosys knows no delay for the ECP5's block RAM (DP16KD), so abc9 takes its outputs for registers and saves area on the design's slowest paths. As arrival
 time in the cell's model it gets lost on the way to abc. A box with that delay behind each output does not: ram_in.v puts the boxes in, ram_box.v is what
-abc9 knows of them, ram_out.v takes them out again. The RAM is 5.6 ns slow; 3600 ps fit abc9 -W 400, which makes its wires shorter than ours, too."""
+abc9 knows of them, ram_out.v takes them out again. The RAM is 5.6 ns slow; 2300 ps fit abc9 -W 300, which makes its wires shorter than ours, too, and more would cost area."""
 import re, sys
 
 cells, brams = (open(f).read() for f in sys.argv[1:3])
