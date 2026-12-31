@@ -11,7 +11,7 @@ A 486-class DOS PC for the [ULX3S](https://github.com/emard/ulx3s) board (Lattic
 
 | Part | |
 |---|---|
-| CPU | 486SX class, 37.5 MHz, no x87 |
+| CPU | 486SX class, 45 MHz, no x87 |
 | Memory | 30 MB of RAM, 64 KB of L2 cache |
 | Video | VGA over HDMI, at 60 Hz or with the original timing; SVGA at 640x480 with 256 or 65,536 colours |
 | Sound | Sound Blaster 16, OPL3 and PC speaker, over HDMI and on the headphone jack |
@@ -57,18 +57,18 @@ extra; for games without a joystick the gamepad can be keys. `ble` in DOS opens 
 
 ## Build
 
-To build the bitstream yourself, see [docs/development.md](docs/development.md#build); with the optional faster tools it takes about ten minutes on a PC with 16 cores.
+To build the bitstream yourself, see [docs/development.md](docs/development.md#build). The plain build makes a PC of 37.5 MHz; the release's 45 MHz need the optional faster tools.
 
 ## Benchmarks
 
-Measured on the board, with the CPU at 37.5 MHz. In TOPBENCH's own database that is the level of a 486DX2-66.
+Measured on the board. The 175 in TOPBENCH is the level of a 486DX2-66 in its own database.
 
-| Benchmark | Result |
-|---|---|
-| TOPBENCH | 175 |
-| 3DBench 1.0c | 35.1 fps |
-| PC Player Benchmark, 320x200 | 7.5 fps |
-| Doom, `-timedemo demo3`, full detail, with sound | 19.6 fps |
+| Benchmark | v0.4, 37.5 MHz | v0.5, 45 MHz |
+|---|---|---|
+| TOPBENCH | 175 | not measured yet |
+| 3DBench 1.0c | 35.1 fps | 41.7 fps |
+| PC Player Benchmark, 320x200 | 7.5 fps | 8.9 fps |
+| Doom, `-timedemo demo3`, full detail, with sound | 19.6 fps | not measured yet |
 
 ## Documentation
 

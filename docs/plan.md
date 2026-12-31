@@ -13,7 +13,7 @@ Numbers are measured with yosys 0.72 and nextpnr 0.11 at speed grade 6 unless th
 | 3. DOS from the SD card, USB keyboard | a real-mode game plays | done, 27 December 2026 |
 | 4. Sound over HDMI and on the jack | a protected-mode game plays with music | done, 27 December 2026: Doom |
 | 5. Mouse and gamepad | they work in DOS programs | done, 30 December 2026: over Bluetooth, in Volkov Commander and Golden Axe |
-| 6. Speed | 50 MHz | open; v0.4 runs at 37.5 MHz, a test bitstream at 45 MHz since 31 December 2026 |
+| 6. Speed | 50 MHz | open; v0.5 runs at 45 MHz |
 | 7. SVGA at 640x480 | a program that asks for VESA mode 101h shows its picture | done, 28 December 2026: Wing |
 | 8. Extras: floppy images, network | | open |
 
@@ -77,7 +77,8 @@ open486's PC remains the fallback if logic runs out.
 | Whole PC without x87 | 83,014 (99 %) | 131 | does not route |
 | Also without 2D accelerator, SVGA modes, CD menu, network and second USB port | 74,063 (89 %) | 118 | 40.7 to 44.9 MHz |
 | v0.2: with all board parts, sound and the fast serial port | 76,565 (91 %) | 164 | 44.8 MHz, runs on the board at 37.5 MHz |
-| The current design: SVGA at 640x480 as well | 78,830 (94 %) | 169 | 41.1 MHz with `FAST=1 GOAL=40`, runs on the board at 37.5 MHz |
+| v0.4: SVGA at 640x480 as well | 78,830 (94 %) | 169 | 41.1 MHz with `FAST=1 GOAL=40`, runs on the board at 37.5 MHz |
+| v0.5, the current design | 79,329 (94 %) | 170 | 46.3 MHz with `MHZ=45 FAST=1`, runs on the board at 45 MHz |
 
 The x87 costs 18k cells. Programs that need it, such as Quake, do not run. `patches/0001` makes the PC an honest 486SX: x87 instructions do
 nothing, probes find no x87, and with `CR0.EM` set they fault for an emulator.
@@ -131,7 +132,7 @@ At 45 MHz (`MHZ=45 FAST=1 synth/build.sh`): 41.7 fps in 3DBench 1.0c and 8.9 fps
 | `patches/0022` and `0023`, and the block RAM's delay for yosys (`synth/ram_delay.py`) | 43 to 47 | 98 to 115 |
 | The same, built for 45 MHz, twelve seeds: three are good enough, the best is | 46.3 | 103.7 |
 
-The margin is small: before a release it needs a long trial on the board, and better more of it.
+v0.5 is that last one. Its margin is small, and it has not had a long trial on the board yet.
 
 The worst path is still the one from the level 1 cache's tags to the load data, and more than half of its time is wiring. Then come single long wires, and for the
 memory's clock the choice of the next command in `line_port.sv`. The next steps toward 50 MHz:

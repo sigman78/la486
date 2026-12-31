@@ -90,9 +90,9 @@ yosys takes 4 minutes, nextpnr from 20 minutes to more than an hour with 2 GB of
 yosys and nextpnr of [ecp5-fast-tools](https://github.com/sigman78/ecp5-fast-tools), version 1; its quick start installs them where the script looks.
 
 It races six seeds, which needs about 12 GB of memory (`SEEDS="1 2 3"` runs fewer), and stops as soon as one reaches the CPU's 37.5 MHz. `GOAL=40`
-asks for more, as for the release: 41.1 MHz, in 9 minutes.
+asks for more: 41.1 MHz, in 9 minutes.
 
-`MHZ=45 FAST=1 synth/build.sh` makes a PC of 45 MHz -> `build/ulx3s_45/ulx3s_pc.bit`, with little margin ([how](plan.md#speed)). It routes all its seeds to the end, and only one in
+`MHZ=45 FAST=1 synth/build.sh` makes a PC of 45 MHz, as in the release -> `build/ulx3s_45/ulx3s_pc.bit`, with little margin ([how](plan.md#speed)). It routes all its seeds to the end, and only one in
 four is good enough: `SEEDS=10` is, more than 12 GB of memory are needed for five at once. `PC_HZ=45000000 sim/ulx3s.sh build` makes the simulated board like that.
 
 ## Make an SD card
