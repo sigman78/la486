@@ -84,7 +84,8 @@ open486's PC remains the fallback if logic runs out.
 The x87 costs 18k cells. Programs that need it, such as Quake, do not run. `patches/0001` makes the PC an honest 486SX: x87 instructions do
 nothing, probes find no x87, and with `CR0.EM` set they fault for an emulator.
 
-SVGA is there at 640x480 only (`patches/0018`), with 256 or 65,536 colours, through the window at A0000h or the linear frame buffer. That needs only the 25 MHz
+SVGA is there at 640x480 only (`patches/0018`), with 256 or 65,536 colours, through the window at A0000h or the linear frame buffer. `patches/0028`
+gives programs in protected mode their own functions for bank, start and palette (4F0Ah), which Allegro wants before it uses the linear one. All this needs only the 25 MHz
 pixel clock that is there already; 800x600 needs 40 MHz, and all four PLLs are in use. The BIOS offers just these modes. v0.2 had no SVGA picture, though its BIOS
 offered the modes; `NOVESA.COM` (`dos/novesa.S`) hides them there and does nothing on later versions, so one card serves both.
 

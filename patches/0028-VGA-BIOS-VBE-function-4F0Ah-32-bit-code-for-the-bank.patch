@@ -1,0 +1,176 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Fri, 1 Jan 2027 01:14:23 -0800
+Subject: [PATCH] VGA BIOS: VBE function 4F0Ah, 32-bit code for the bank, the
+ start and the palette
+
+Programs in protected mode can then change these without a switch to real mode. Allegro 4.2 takes the linear
+frame buffer only from a BIOS that has this function.
+---
+ bios/vga/vbe.S        | 124 +++++++++++++++++++++++++++++++++++++++++-
+ docs/VGA_BIOS_IMPL.md |   9 +--
+ 2 files changed, 128 insertions(+), 5 deletions(-)
+
+diff --git a/bios/vga/vbe.S b/bios/vga/vbe.S
+index 7c04034..18ff5ae 100644
+--- a/bios/vga/vbe.S
++++ b/bios/vga/vbe.S
+@@ -724,8 +724,130 @@ vbe_palette:                            # BL = 00h / 80h set, 01h get: CX entrie
+ 8:      jmp     vbe_ok
+ 
+ # ---------------------------------------------------------------- 4F0Ah: protected-mode interface
+-vbe_pmi:                                # not provided (M5)
++vbe_pmi:                                # BL = 0: ES:DI = the table vbe_pm, CX = its length
++        test    bl, bl
++        jnz     vbe_fail
++        mov     word ptr [bp + F_ES], cs
++        mov     word ptr [bp + F_DI], offset vbe_pm
++        mov     word ptr [bp + F_CX], offset vbe_pm_end - vbe_pm
++        jmp     vbe_ok
++
++# 32-bit code for a program in protected mode, without a switch to real mode per call. The program copies the table to
++# where it likes and calls the functions near: nothing here knows its own address or uses DS, and the stack is the
++# caller's. BL and the other registers are as for 4F05h, 4F07h and 4F09h, all come back unchanged; there is no status,
++# and what is not supported does nothing.
++        .p2align 2
++vbe_pm: .word   vbe_pm_window - vbe_pm, vbe_pm_start - vbe_pm, vbe_pm_palette - vbe_pm, vbe_pm_ports - vbe_pm
++        .code32
++vbe_pm_window:                          # 4F05h: BH = 0: window A to bank DX
++        test    bh, bh
++        jnz     9f
++        push    eax
++        push    ecx
++        mov     eax, edx
++        mov     cl, 5
++        call    vbe_pm_set
++        pop     ecx
++        pop     eax
++9:      ret
++
++vbe_pm_start:                           # 4F07h: BL = 00h / 80h (at the retrace): DX:CX = the first byte's offset / 4
++        test    bl, 0x7F
++        jnz     9f
++        pushad
++        movzx   edi, cx
++        shl     edx, 16
++        or      edi, edx
++        shl     edi, 2                  # in bytes
++        mov     cl, 3
++        call    vbe_pm_get              # BPP: 8 or 16
++        shr     eax, 4
++        mov     ecx, eax
++        shr     edi, cl                 # in pixels
++        mov     cl, 6
++        call    vbe_pm_get              # VIRT_WIDTH
++        test    eax, eax
++        jz      8f
++        xchg    eax, edi
++        xor     edx, edx
++        div     edi                     # EAX = line, EDX = pixel
++        test    bl, bl
++        jns     1f
++        call    vbe_pm_retrace
++1:      xchg    eax, edx
++        mov     cl, 8
++        call    vbe_pm_set
++        mov     eax, edx
++        mov     cl, 9
++        call    vbe_pm_set
++8:      popad
++9:      ret
++
++vbe_pm_palette:                         # 4F09h: BL = 00h / 80h (at the retrace): CX entries from DX, ES:EDI (blue, green, red, 0)
++        test    bl, 0x7F
++        jnz     9f
++        pushad
++        movzx   ecx, cx
++        jecxz   8f
++        test    bl, bl
++        jns     1f
++        call    vbe_pm_retrace
++1:      mov     eax, edx
++        mov     edx, P_DAC_WI
++        out     dx, al
++        inc     edx
++2:      mov     al, es:[edi + 2]
++        out     dx, al
++        mov     al, es:[edi + 1]
++        out     dx, al
++        mov     al, es:[edi]
++        out     dx, al
++        add     edi, 4
++        loop    2b
++8:      popad
++9:      ret
++
++vbe_pm_set:                             # ASVGA register CL := AX. Preserves all
++        push    edx
++        push    eax
++        mov     edx, P_ASVGA_I
++        movzx   eax, cl
++        out     dx, ax
++        inc     edx
++        pop     eax
++        out     dx, ax
++        pop     edx
++        ret
++vbe_pm_get:                             # EAX := ASVGA register CL. Preserves the others
++        push    edx
++        mov     edx, P_ASVGA_I
++        movzx   eax, cl
++        out     dx, ax
++        inc     edx
++        in      ax, dx
++        pop     edx
++        ret
++vbe_pm_retrace:                         # as vbe_retrace
++        push    eax
++        push    ecx
++        push    edx
++        mov     edx, 0x3DA
++        mov     ecx, 0x10000
++1:      in      al, dx
++        test    al, 8
++        loopnz  1b
++        mov     ecx, 0x10000
++2:      in      al, dx
++        test    al, 8
++        loopz   2b
++        pop     edx
++        pop     ecx
++        pop     eax
+         ret
++        .code16
++vbe_pm_ports:                           # the ports used (the data port's second byte, too), and no memory
++        .word   P_ASVGA_I, P_ASVGA_D, P_ASVGA_D + 1, P_DAC_WI, P_DAC, 0x3DA, 0xFFFF, 0xFFFF
++vbe_pm_end:
+ 
+         .section .rodata
+         .p2align 1
+diff --git a/docs/VGA_BIOS_IMPL.md b/docs/VGA_BIOS_IMPL.md
+index d533cd8..82d2d4b 100644
+--- a/docs/VGA_BIOS_IMPL.md
++++ b/docs/VGA_BIOS_IMPL.md
+@@ -438,8 +438,9 @@ Functions:
+   BL=1 get.
+ - **4F09h**: BL=00h/80h set palette (RGBx, 4 bytes per entry, written to 3C8h/3C9h - the snoop
+   delivers them to the SVGA palette), BL=01h get (from 3C7h/3C9h: 6-bit unless H3).
+-- **4F0Ah**: optional (M5): a protected-mode table with 4F05h/4F07h/4F09h stubs; return 014Fh
+-  until then.
++- **4F0Ah**: BL=0: ES:DI = a table of CX bytes with 32-bit code for 4F05h / 4F07h / 4F09h (`vbe_pm`)
++  and the list of ports they use. 4F07h takes DX:CX = the first byte's offset / 4. Allegro 4.2 uses the
++  linear framebuffer only if this function is there.
+ 
+ All return AX = 004Fh on success, 014Fh on failure, 024Fh "not supported in this hardware
+ configuration", 034Fh "invalid in current mode".
+@@ -770,8 +771,8 @@ the file with the LGPL BIOS on 1 Dec 2026; it now lists the differences from a r
+ 
+ ### 8.5 VBE 2.0: M4 and M5 (H1, H2) implemented (5 Dec 2026)
+ 
+-`bios/vga/vbe.S`, `bios/vga/tables/vbe.S`; version 0.2, 20,944 bytes. Functions 4F00h-4F09h; 4F0Ah fails
+-(AX=014Fh). Modes 101h / 103h / 105h (8 bpp) and 111h / 114h / 117h (5:6:5), LFB at E0000000h, VRAM size from
++`bios/vga/vbe.S`, `bios/vga/tables/vbe.S`; version 0.2. Functions 4F00h-4F0Ah.
++Modes 101h / 103h / 105h (8 bpp) and 111h / 114h / 117h (5:6:5), LFB at E0000000h, VRAM size from
+ ASVGA register 10. 4F00h with "VBE2" puts the strings at +100h and the mode list at +22h of the caller's block.
+ The mode and the VBE flag are kept at 40:BAh / 40:B9h (as the LGPL BIOS and SeaVGABIOS); a standard mode set
+ clears the flag. 1Ch / 4F04h save and restore the ASVGA registers too (CX bit 3).

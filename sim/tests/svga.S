@@ -2,13 +2,19 @@
 # window, +0x8000: the BIOS does not clear the memory. Asks the BIOS for its modes, draws a pattern in which every pixel is known (sim/svga.py draws
 # the same), reads it back, says "drawn" and then copies memory for ever: the picture has to stay whole. TEXT=1: goes back to text instead.
 # FLIP=1: draws below the visible part and shows that with 4F07h. BANK=n is the first one written to then.
+# PM=1: palette, bank and start of the picture by the 32-bit functions of 4F0Ah, called in protected mode from a copy of them, as programs do.
         .include "common.inc"
         .ifndef FLIP
         .set    FLIP, 0
         .endif
+        .ifndef PM
+        .set    PM, 0
+        .endif
         .set    DEEP, MODE >> 4 & 1                     # two bytes a pixel
         .set    LINE, 640 << DEEP
         .set    BUF, 0x1000                             # segment of the BIOS's answers, and of one line
+        .set    TABLE, 0x2000                           # in there: the copy of the functions
+        .set    COLOURS, 0x3000                         # and a palette for them
 main:   push    BUF
         pop     es
         cld
@@ -57,7 +63,58 @@ main:   push    BUF
         MUST    e, 12
         SAY     "mode set\n"
 
-        .if     DEEP == 0                               # colour i: red bits 7-5, green 4-2, blue 1-0
+        .if     PM
+        mov     ax, 0x4F0A
+        mov     bl, 1                                   # there is only function 0
+        int     0x10
+        cmp     ax, 0x004F
+        MUST    ne, 15
+        mov     ax, 0x4F0A
+        xor     bx, bx
+        int     0x10                                    # ES:DI, CX bytes
+        cmp     ax, 0x004F
+        MUST    e, 16
+        push    ds
+        push    es
+        pop     ds
+        mov     si, di
+        push    BUF
+        pop     es
+        mov     di, TABLE
+        rep movsb
+        pop     ds
+        .if     DEEP == 0                               # the same colours: blue, green, red, 0
+        mov     di, COLOURS
+        xor     cx, cx
+1:      mov     al, cl
+        and     al, 3
+        shl     al, 4
+        stosb
+        mov     al, cl
+        shl     al, 1
+        and     al, 0x38
+        stosb
+        mov     al, cl
+        shr     al, 5
+        shl     al, 3
+        stosb
+        xor     al, al
+        stosb
+        inc     cl
+        jnz     1b
+        mov     edi, BUF * 16 + COLOURS                 # in two parts, the second one at the retrace
+        xor     bx, bx
+        xor     dx, dx
+        mov     cx, 100
+        mov     si, 4
+        call    pm
+        add     edi, 400
+        mov     bl, 0x80
+        mov     dx, 100
+        mov     cx, 156
+        call    pm
+        .endif
+        .elseif DEEP == 0                               # colour i: red bits 7-5, green 4-2, blue 1-0
         mov     dx, 0x3C8
         xor     al, al
         out     dx, al
@@ -158,14 +215,46 @@ main:   push    BUF
         .endif
 4:      cmp     bp, 480
         jb      2b
-        .if     FLIP
-        mov     ax, 0x4F07                              # at the next retrace
+        .if     FLIP && PM
+        .set    AT, (100 * LINE + (48 << DEEP)) / 4     # pixel 48 of line 100: does the BIOS see it there?
+        mov     cx, AT & 0xFFFF
+        mov     dx, AT >> 16
+        xor     bx, bx
+        mov     si, 2
+        call    pm
+        mov     ax, 0x4F07
+        mov     bx, 1
+        int     0x10
+        cmp     cx, 48
+        MUST    e, 17
+        cmp     dx, 100
+        MUST    e, 18
+        .set    AT, 480 * LINE / 4
+        .rept   2                                       # at the next retrace, and a whole frame later
+        mov     cx, AT & 0xFFFF
+        mov     dx, AT >> 16
+        mov     bx, 0x0080
+        mov     si, 2
+        call    pm
+        mov     dx, 0x3DA
+        in      al, dx
+        test    al, 8
+        MUST    nz, 20
+        .endr
+        .elseif FLIP
+        .rept   2                                       # at the next retrace, and a whole frame later
+        mov     ax, 0x4F07
         mov     bx, 0x0080
         xor     cx, cx
         mov     dx, 480
         int     0x10
         cmp     ax, 0x004F
         MUST    e, 14
+        mov     dx, 0x3DA
+        in      al, dx
+        test    al, 8
+        MUST    nz, 20
+        .endr
         .endif
         .ifdef  TEXT
         mov     ax, 3
@@ -230,12 +319,74 @@ next:   add     edi, 4                                  # the next four bytes, i
         ret
         .if     (MODE & 0x4000) == 0
 window: pusha
-        mov     ax, 0x4F05
         xor     bx, bx
         mov     dx, bank
+        .if     PM
+        xor     si, si
+        call    pm
+        .else
+        mov     ax, 0x4F05
         int     0x10
+        .endif
         popa
         ret
+        .endif
+        .if     PM
+pm:     cli                                             # the function at SI of the table, with BX, CX, DX and EDI, in flat protected mode
+        push    ds
+        push    es
+        pushad
+        lgdt    gdt
+        mov     eax, cr0
+        or      al, 1
+        mov     cr0, eax
+        .byte   0x66, 0xEA
+        .long   1f
+        .word   16
+        .code32
+1:      mov     eax, 8
+        mov     ds, eax
+        mov     es, eax
+        mov     ss, eax
+        movzx   esp, sp
+        movzx   esi, si
+        movzx   eax, word ptr [BUF * 16 + TABLE + esi]
+        add     eax, BUF * 16 + TABLE
+        pushad
+        call    eax
+        pushad                                          # has it kept the registers?
+        mov     eax, [esp + 32 + 12]
+        mov     [esp + 12], eax                         # (ESP is another one)
+        mov     esi, esp
+        lea     edi, [esp + 32]
+        mov     ecx, 8
+        repe cmpsd
+        setne   byte ptr changed
+        add     esp, 64
+        mov     eax, 32
+        mov     ds, eax
+        mov     es, eax
+        mov     ss, eax
+        .byte   0xEA
+        .long   1f
+        .word   24
+        .code16
+1:      mov     eax, cr0
+        and     al, 0xFE
+        mov     cr0, eax
+        .byte   0xEA
+        .word   1f, 0
+1:      xor     ax, ax
+        mov     ss, ax
+        mov     ds, ax
+        cmp     byte ptr changed, 0
+        popad
+        pop     es
+        pop     ds
+        sti
+        MUST    e, 19
+        ret
+changed: .byte  0
         .endif
 colour: .if     DEEP
         imul    bx, bp, 0x85
@@ -251,7 +402,7 @@ colour: .if     DEEP
 bank:   .word   0
 hello:  .asciz  "Text again.\r\n"
         .p2align 2
-gdt:    .word   15
+gdt:    .word   39
         .long   gdt0
         .word   0
-gdt0:   .quad   0, 0x00CF92000000FFFF
+gdt0:   .quad   0, 0x00CF92000000FFFF, 0x00CF9A000000FFFF, 0x00009A000000FFFF, 0x000092000000FFFF      # 4 GB of data and 32-bit code; 64 KB of each

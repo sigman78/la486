@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: la486 <la486@localhost>
+Date: Fri, 1 Jan 2027 01:22:15 -0800
+Subject: [PATCH] VGA BIOS: wait for the retrace on a fast CPU, too
+
+65536 reads of 3DAh take less than a frame at 50 MHz, so 4F07h and 4F09h with BL = 80h went on in the middle of the
+picture: two page flips in one frame.
+---
+ bios/vga/vbe.S | 20 +++++++++++---------
+ 1 file changed, 11 insertions(+), 9 deletions(-)
+
+diff --git a/bios/vga/vbe.S b/bios/vga/vbe.S
+index 18ff5ae..6ec15ed 100644
+--- a/bios/vga/vbe.S
++++ b/bios/vga/vbe.S
+@@ -158,22 +158,24 @@ vbe_active:
+ 8:      stc
+         ret
+ 
+-# wait for the start of a vertical retrace (the standard VGA's: 3DAh bit 3), at most ~65536 reads per edge
++# wait for the start of a vertical retrace (the standard VGA's: 3DAh bit 3), at most RETRACE reads per edge: a fast CPU
++# makes more than 65536 of them in a frame
++        .set    RETRACE, 0x100000
+ vbe_retrace:
+         push    ax
+-        push    cx
++        push    ecx
+         push    dx
+         mov     dx, 0x3DA
+-        xor     cx, cx
++        mov     ecx, RETRACE
+ 1:      in      al, dx
+         test    al, 8
+-        loopnz  1b
+-        xor     cx, cx
++        addr32 loopnz 1b
++        mov     ecx, RETRACE
+ 2:      in      al, dx
+         test    al, 8
+-        loopz   2b
++        addr32 loopz 2b
+         pop     dx
+-        pop     cx
++        pop     ecx
+         pop     ax
+         ret
+ 
+@@ -832,11 +834,11 @@ vbe_pm_retrace:                         # as vbe_retrace
+         push    ecx
+         push    edx
+         mov     edx, 0x3DA
+-        mov     ecx, 0x10000
++        mov     ecx, RETRACE
+ 1:      in      al, dx
+         test    al, 8
+         loopnz  1b
+-        mov     ecx, 0x10000
++        mov     ecx, RETRACE
+ 2:      in      al, dx
+         test    al, 8
+         loopz   2b

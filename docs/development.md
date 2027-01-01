@@ -96,6 +96,9 @@ asks for more: 41.1 MHz, in 9 minutes.
 2.5 GB of memory each. Of the first four, 2 and 4 are good enough; `SEEDS=4` makes only the best. `PC_HZ=50000000 sim/ulx3s.sh build` makes the simulated board like that.
 The 45 MHz of v0.5 can be built from its tag.
 
+If only the BIOS has changed, `MHZ=50 FAST=1 synth/build.sh bios` puts it into the design that is already placed and routed -> `build/ulx3s_50/ulx3s_pc_bios.bit`. That takes seconds,
+and the circuit and its timing stay as they are. Changes to the hardware or to the boot settings need the whole build.
+
 ## Make an SD card
 
 From `FD13LITE.img` of [FreeDOS 1.3 LiteUSB](https://www.freedos.org/download/), FreeDOS game packages and the DOS extenders that 32-bit

@@ -1,7 +1,8 @@
 #!/bin/bash
-# The bitstream for the ULX3S -> build/ulx3s/ulx3s_pc.bit. usage: [SEEDS="1 2 3"] [SYNTH="-abc9"] build.sh [synth|place|pack]
+# The bitstream for the ULX3S -> build/ulx3s/ulx3s_pc.bit. usage: [SEEDS="1 2 3"] [SYNTH="-abc9"] build.sh [synth|place|pack|bios]
 #   synth   yosys -> net.json        place   nextpnr, all seeds at once -> pnr.N.log, r.N.json, N.config
 #   pack    the seed with the fastest PC clock that also reaches the other clocks -> the bitstream
+#   bios    only the BIOS is new, the circuit stays: into the placed and routed design that pack takes -> ulx3s_pc_bios.bit. Seconds.
 #   FAST=1: with the patched yosys and nextpnr of ecp5-fast-tools and its race of six seeds -> build/ulx3s_fast. Minutes, not an hour.
 # GOAL=40: place and route for a CPU clock of 40 MHz, for some margin; it still runs at 37.5. For a release.
 # MHZ=50 (with FAST=1): the PC at 50 MHz instead of 37.5 -> build/ulx3s_50. The RAMs' delay for abc9 (ram_delay.py), the CPU's cache RAMs in one row
@@ -60,4 +61,11 @@ fi
 if [ $STEP = all ] || [ $STEP = pack ]; then
   R=r.*.json; [ -z "$FAST" ] || [ -n "$MHZ" ] || R=r.$(cat winner).json
   n=$(python3 -I $ROOT/synth/best.py ${MHZ:+app_reset.clk=50 mem_reset.clk=100} $R); ecppack --compress $n.config ulx3s_pc.bit; echo "seed $n -> $O/ulx3s_pc.bit"
+fi
+if [ $STEP = bios ]; then
+  [ -n "$KEEP" ] || $ROOT/synth/sources.sh
+  R=r.*.json; [ -z "$FAST" ] || [ -n "$MHZ" ] || R=r.$(cat winner).json
+  n=$(python3 -I $ROOT/synth/best.py ${MHZ:+app_reset.clk=50 mem_reset.clk=100} $R); $N --pack-only --write packed.json -q -l pack.log
+  python3 -I $ROOT/synth/new_bios.py packed.json $n.config $SRC/rom.hex bios.config; rm packed.json
+  ecppack --compress bios.config ulx3s_pc_bios.bit; echo "seed $n with the new BIOS -> $O/ulx3s_pc_bios.bit"
 fi
