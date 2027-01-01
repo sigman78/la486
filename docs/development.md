@@ -174,6 +174,11 @@ CoreMark 1.0 : 102.605816 / GCC12.2.0 -O3 -fomit-frame-pointer -funroll-loops -m
 CoreMark 1.0 : 95.827163 / GCC15.3.0 -O3 -fomit-frame-pointer -funroll-loops -s -lrt / Heap in RAM
 ```
 
+## 2D graphics for games
+
+[GFXBENCH](../dos/gfxbench/README.md) times what 2D games do, from sprites to whole scenes, in 320x240 and in both SVGA modes, and gives one weighted score.
+100 is v0.6 at 50 MHz.
+
 ## Test the board
 
 | Command | What it does |
