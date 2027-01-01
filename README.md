@@ -59,6 +59,11 @@ extra; for games without a joystick the gamepad can be keys. `ble` in DOS opens 
 
 To build the bitstream yourself, see [docs/development.md](docs/development.md#build). The plain build makes a PC of 37.5 MHz; the release's 50 MHz need the optional faster tools.
 
+## Write DOS games
+
+[The optional C and C++ tools](dos/gamedev/README.md) let you use DJGPP and Allegro on the board with the RHIDE text IDE,
+or build on Linux and run on the board over USB.
+
 ## Benchmarks
 
 Measured on the board. The nearest PC that TOPBENCH knows for 232 points is a 486DX2-66 with 218.
