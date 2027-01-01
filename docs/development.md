@@ -109,6 +109,71 @@ sudo tools/write_card.sh card.img /dev/sdX              # ERASES the card, after
 
 `tools/release.sh FD13LITE.img BITSTREAM.bit firmware/ble/build` makes the files of a release, with free software only; the last argument is the ESP32-C6 firmware's build folder.
 
+## CoreMark on FreeDOS
+
+The release card has the required DPMI server, `CWSDPMI.EXE`. With the board at the DOS prompt, run these commands on the host.
+
+```bash
+dos/coremark/build.sh
+tools/send.py build/coremark/bench/COREMARK 'C:\BENCH'
+tools/send.py --quit build/coremark/COREMARK.BAT 'C:\BAT'
+```
+
+The build downloads [CoreMark 1.01](https://github.com/eembc/coremark/tree/v1.01). It uses `i586-pc-msdosdjgpp-gcc` from the PATH
+or fetches DJGPP GCC 12.2.0 into `.tools` on x86-64 Linux. Both downloads are checked against pinned SHA-256 sums.
+To make a new card, add `BENCH=build/coremark/bench` and the CWSDPMI package to the `make_card.py` command above.
+To replace an installed build, pass `--force` to both upload commands.
+
+Type `coremark` in DOS for an automatically timed run. For three performance runs and a validation run, type
+`C:\BENCH\COREMARK\CHECK.BAT`. This replaces the four logs in that folder. After DOS returns to the prompt, fetch the logs on the host.
+
+```bash
+mkdir -p build/coremark/results
+tools/send.py --get --quit 'C:\BENCH\COREMARK\'{PERF1,PERF2,PERF3,VALID}.LOG build/coremark/results
+```
+
+Use the median of the three performance rates. All four logs must say `Correct operation validated` and show at least 10 seconds.
+The workload is integer only. DJGPP's `uclock()` reads the PC interval timer. The executable includes x87 emulation for time
+conversion and printing outside the timed loop, so no separate `EMU387.DXE` is needed.
+
+### Compare with RISC-V Linux
+
+Set `RVCC` to a RISC-V Linux cross compiler to build `build/coremark/coremark-rv` alongside the DOS program. For example,
+with a `linfpga` Buildroot tree next to this repository, use
+`RVCC=../linfpga/build/linux/host/bin/riscv32-linux-gcc dos/coremark/build.sh`. Arguments to the build script replace the
+optimization flags on both targets. Use `dos/coremark/build.sh -Os` for the size optimization used by Buildroot.
+
+Copy `coremark-rv` to the Linux target and run the same single-context, 2,000-byte test as in `CHECK.BAT` in a fresh directory.
+
+```sh
+for i in 1 2 3; do ./coremark-rv 0 0 0x66 1100 > "PERF$i.LOG"; done
+./coremark-rv 0x3415 0x3415 0x66 1100 > VALID.LOG
+```
+
+At 1,100 iterations, expect `crcfinal` of `0x33ff` for performance and `0x30f5` for validation. If either target finishes in
+under ten seconds, increase the iteration count on both. The final CRC depends on that count. Copy the Linux logs back to
+`build/coremark/riscv` and run `dos/coremark/compare.py build/coremark/results build/coremark/riscv` on the host.
+
+### Measurements at 50 MHz
+
+Median iterations per second from three runs of 1,100 iterations on the same ULX3S. The RISC-V machine was the two-core
+`linfpga` build with eight TLB entries. CoreMark used one context on each machine. All performance and validation runs
+lasted at least ten seconds and passed with matching CRCs.
+
+| Optimization | la486 v0.6, FreeDOS | VexRiscv RV32IMAC, Linux |
+|---|---:|---:|
+| `-Os` | 75.85 | 61.13 |
+| `-O3 -fomit-frame-pointer -funroll-loops` (default) | 102.61 | 95.83 |
+
+The default flags gave a 35% gain on la486 and 57% on VexRiscv over `-Os`. The 7% lead for la486 with these flags includes
+the effects of different compilers, operating systems and memory systems. la486 used 100 MHz SDRAM and VexRiscv 125 MHz.
+In single trials of 1,400 iterations on la486, plain `-O2` gave 91.75 iterations/s and plain `-O3` gave 90.50.
+
+```text
+CoreMark 1.0 : 102.605816 / GCC12.2.0 -O3 -fomit-frame-pointer -funroll-loops -march=i486 -s -lemu / Heap in RAM
+CoreMark 1.0 : 95.827163 / GCC15.3.0 -O3 -fomit-frame-pointer -funroll-loops -s -lrt / Heap in RAM
+```
+
 ## Test the board
 
 | Command | What it does |

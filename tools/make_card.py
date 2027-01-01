@@ -76,7 +76,8 @@ START_FILES = [('Games', [
     ('Benchmarks', [
     ('topbench', r'BENCH\TOPBENCH', 'TOPBENCH.EXE'), ('3dbench', r'BENCH\3DBENCH', '3DBENCH.EXE'), ('3dbench2', r'BENCH\3DBENCH2', '3DBENCH2.EXE'),
     ('pcpbench', r'BENCH\PCPBENCH', 'PCPBENCH.EXE'), ('cachechk', r'BENCH\CACHECHK', 'CACHECHK.EXE'), ('chkcpu', r'BENCH\CHKCPU', 'CHKCPU.EXE'),
-    ('speedsys', r'BENCH\SPEEDSYS', 'SPEEDSYS.EXE'), ('stbench', r'BENCH\STBENCH', 'STBNCH21.EXE')])]
+    ('speedsys', r'BENCH\SPEEDSYS', 'SPEEDSYS.EXE'), ('stbench', r'BENCH\STBENCH', 'STBNCH21.EXE'),
+    ('coremark', None, r'C:\BENCH\COREMARK\COREMARK.EXE')])]
 
 
 # Expanded memory only while it is wanted: with Jemm loaded DOS runs in virtual 8086 mode, which not all programs take. Without I= it finds

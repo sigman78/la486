@@ -74,6 +74,7 @@ Measured on the board. The nearest PC that TOPBENCH knows for 232 points is a 48
 | 3DBench 1.0c | 35.1 fps | 41.7 fps | 46.0 fps |
 | PC Player Benchmark, 320x200 | 7.5 fps | 8.9 fps | 9.7 fps |
 | Doom, `-timedemo demo3`, full detail, with sound | 19.6 fps | not measured | 25.6 fps |
+| [CoreMark 1.0](docs/development.md#coremark-on-freedos), one context | not measured | not measured | 102.61 iterations/s |
 
 ## Documentation
 
