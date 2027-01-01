@@ -75,7 +75,7 @@ single tests moved by up to 7 %, probably because code and data lie elsewhere in
 
 Each test runs three times for 0.4 s, and the median counts. The time comes from the interval timer. Nothing waits for the monitor. Worth knowing:
 
-- **Linear frame buffer.** Allegro 4.2 uses it only if the VESA BIOS has function 4F0Ah. la486's has it only after v0.6 (`patches/0028`). Where it is missing, GFXBENCH
+- **Linear frame buffer.** Allegro 4.2 uses it only if the VESA BIOS has function 4F0Ah. la486's has it since v0.6.1 (`patches/0028`). Where it is missing, GFXBENCH
   answers that call itself while the mode is set, and other Allegro programs get the window at A0000h, as with `/banked`. That costs most where sprites go straight to the screen: compiled ones drop to a
   sixth, small blits to half, page flipping at 8 bits from 10.4 to 6.4 frames. The scores are 85.7 and 87.7; at 16 bits without the three tests that need a second page, which does not fit in then.
 - **Scrolling and page flips.** `scroll_screen()` always waits for the vertical retrace. GFXBENCH sets the start of the picture itself.
